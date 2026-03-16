@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core"]
+members = ["crates/core", "crates/worker"]
 
 [workspace.package]
 edition = "2021"
@@ -9,3 +9,8 @@ publish = false
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
