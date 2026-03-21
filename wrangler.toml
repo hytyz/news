@@ -1,0 +1,16 @@
+name = "news"
+main = "crates/worker/build/index.js"
+compatibility_date = "2026-03-15"
+
+[build]
+command = "worker-build --release"
+cwd = "crates/worker"
+
+[assets]
+directory = "./public"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "news"
+database_id = "829e394f-74ba-43bd-874e-f68c9a171e85"
+migrations_dir = "migrations"
