@@ -11,6 +11,7 @@ name = "news_core"
 workspace = true
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "alloc"] }
 feed-rs = "3.1"
 lol_html = "3.0"
 sha2 = "0.11"
