@@ -114,7 +114,8 @@ fn to_article(
 fn pick_link(links: &[feed_rs::model::Link], feed_url: &str) -> Option<String> {
     links
         .iter()
-        .find(|l| l.rel.is_none())
+        .find(|l| l.rel.as_deref().is_none_or(|r| r == "alternate"))
+        .or_else(|| links.first())
         .and_then(|l| resolve(&l.href, feed_url))
 }
 
@@ -215,5 +216,24 @@ mod tests {
             Some(Author { display_name: "Jane Doe".into(), name_normalized: "jane doe".into() })
         );
         assert_eq!(a.images, vec!["https://cdn.example.com/1.jpg".to_string()]);
+    }
+
+    #[test]
+    fn atom_entry() {
+        let bytes = br#"<?xml version="1.0"?>
+          <feed xmlns="http://www.w3.org/2005/Atom"><title>T</title><id>f</id>
+            <updated>2027-01-14T00:00:00Z</updated>
+            <entry><title>Atom item</title><id>urn:1</id>
+              <link rel="alternate" href="https://example.com/atom"/>
+              <link rel="replies" href="https://example.com/atom/comments"/>
+              <updated>2027-01-14T00:00:00Z</updated>
+              <author><name>Ann</name></author>
+              <summary>Sum</summary>
+            </entry></feed>"#;
+        let got = parse(bytes, FEED_URL, NOW).expect("parses");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].url, "https://example.com/atom");
+        assert_eq!(got[0].content_text.as_deref(), Some("Sum"));
+        assert_eq!(got[0].author.as_ref().map(|a| a.display_name.as_str()), Some("Ann"));
     }
 }
