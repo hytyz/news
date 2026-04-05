@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 
 use crate::extract::html_to_text;
-use crate::url::url_hash;
+use crate::url::{canonicalize, url_hash};
+
+const MAX_IMAGES: usize = 5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewArticle {
@@ -96,15 +98,122 @@ fn to_article(
         guid: Some(entry.id.clone()).filter(|id| !id.is_empty()),
         title,
         published_at,
-        author: None,
+        author: entry
+            .authors
+            .iter()
+            .filter_map(|p| p.name.as_deref())
+            .find_map(clean_author),
         word_count: content_text
             .as_deref()
             .map_or(0, |t| t.split_whitespace().count() as i64),
         content_text,
-        images: Vec::new(),
+        images: images(&entry.media, feed_url),
     })
 }
 
-fn pick_link(links: &[feed_rs::model::Link], _feed_url: &str) -> Option<String> {
-    links.first().map(|l| l.href.clone())
+fn pick_link(links: &[feed_rs::model::Link], feed_url: &str) -> Option<String> {
+    links
+        .iter()
+        .find(|l| l.rel.is_none())
+        .and_then(|l| resolve(&l.href, feed_url))
+}
+
+fn resolve(href: &str, base: &str) -> Option<String> {
+    canonicalize(href).ok().or_else(|| {
+        url::Url::parse(base)
+            .ok()?
+            .join(href.trim())
+            .ok()
+            .and_then(|u| canonicalize(u.as_str()).ok())
+    })
+}
+
+fn images(media: &[feed_rs::model::MediaObject], feed_url: &str) -> Vec<String> {
+    let from_content = media.iter().flat_map(|m| {
+        m.content.iter().filter_map(|c| {
+            let is_image = c
+                .content_type
+                .as_ref()
+                .is_none_or(|t| t.to_string().starts_with("image/"));
+            c.url.as_ref().filter(|_| is_image).map(|u| u.to_string())
+        })
+    });
+    let from_thumbs = media
+        .iter()
+        .flat_map(|m| m.thumbnails.iter().map(|t| t.image.uri.clone()));
+
+    let mut seen = HashSet::new();
+    from_content
+        .chain(from_thumbs)
+        .filter_map(|u| resolve(&u, feed_url))
+        .filter(|u| seen.insert(u.clone()))
+        .take(MAX_IMAGES)
+        .collect()
+}
+
+pub fn clean_author(raw: &str) -> Option<Author> {
+    let raw = raw.trim();
+    let name = match (raw.find('('), raw.rfind(')')) {
+        (Some(open), Some(close)) if raw[..open].contains('@') && close > open => {
+            &raw[open + 1..close]
+        }
+        _ => raw,
+    };
+    let display = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let display = display.strip_prefix("By ").or_else(|| display.strip_prefix("by ")).unwrap_or(&display);
+    if display.is_empty() || display.contains('@') {
+        return None;
+    }
+    Some(Author {
+        display_name: display.to_string(),
+        name_normalized: display.to_lowercase(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FEED_URL: &str = "https://example.com/feed.xml";
+    const NOW: i64 = 1_800_000_000;
+
+    fn rss(items: &str) -> Vec<u8> {
+        format!(
+            r#"<?xml version="1.0"?><rss version="2.0"
+                xmlns:media="http://search.yahoo.com/mrss/"
+                xmlns:content="http://purl.org/rss/1.0/modules/content/"
+                xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <channel><title>T</title>{items}</channel></rss>"#
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn full_rss_item() {
+        let bytes = rss(r#"<item>
+            <title>Tom &amp;amp; Jerry</title>
+            <link>https://example.com/a?utm_source=rss#x</link>
+            <guid>abc-1</guid>
+            <pubDate>Thu, 14 Jan 2027 08:00:00 GMT</pubDate>
+            <dc:creator>Jane  Doe</dc:creator>
+            <description>Short summary</description>
+            <content:encoded><![CDATA[<p>First para.</p><p>Second &amp; last.</p>]]></content:encoded>
+            <media:content url="https://cdn.example.com/1.jpg" medium="image" type="image/jpeg"/>
+          </item>"#);
+        let got = parse(&bytes, FEED_URL, NOW).expect("parses");
+        assert_eq!(got.len(), 1);
+        let a = &got[0];
+        assert_eq!(a.url, "https://example.com/a");
+        assert_eq!(a.url_hash, url_hash("https://example.com/a"));
+        assert_eq!(a.guid.as_deref(), Some("abc-1"));
+        assert_eq!(a.title, "Tom & Jerry");
+        assert_eq!(a.published_at, NOW - 86_400);
+        assert_eq!(a.content_text.as_deref(), Some("First para.\n\nSecond & last."));
+        assert_eq!(a.word_count, 5);
+        assert_eq!(
+            a.author,
+            Some(Author { display_name: "Jane Doe".into(), name_normalized: "jane doe".into() })
+        );
+        assert_eq!(a.images, vec!["https://cdn.example.com/1.jpg".to_string()]);
+    }
 }
