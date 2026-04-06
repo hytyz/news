@@ -236,4 +236,70 @@ mod tests {
         assert_eq!(got[0].content_text.as_deref(), Some("Sum"));
         assert_eq!(got[0].author.as_ref().map(|a| a.display_name.as_str()), Some("Ann"));
     }
+
+    #[test]
+    fn edge_cases() {
+        let bytes = rss(r#"
+            <item><title>no link</title></item>
+            <item><title>relative</title><link>/rel/path</link></item>
+            <item><title>dup 1</title><link>https://example.com/d?utm_medium=x</link></item>
+            <item><title>dup 2</title><link>https://example.com/d</link></item>
+            <item><title>future</title><link>https://example.com/f</link>
+                  <pubDate>Fri, 01 Jan 2100 00:00:00 GMT</pubDate></item>
+            <item><link>https://example.com/untitled</link></item>
+            <item><link>https://example.com/titled-by-body</link>
+                  <description>Body becomes the title</description></item>
+        "#);
+        let got = parse(&bytes, FEED_URL, NOW).expect("parses");
+        let urls: Vec<&str> = got.iter().map(|a| a.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://example.com/rel/path",
+                "https://example.com/d",
+                "https://example.com/f",
+                "https://example.com/untitled",
+                "https://example.com/titled-by-body",
+            ]
+        );
+        assert_eq!(got[1].title, "dup 1", "first duplicate wins");
+        assert_eq!(got[2].published_at, NOW, "future dates are capped");
+        assert_eq!(got[0].published_at, NOW, "missing date = fetch time");
+        assert_eq!(got[3].title, "untitled");
+        assert_eq!(got[4].title, "Body becomes the title");
+        assert_eq!(got[3].content_text, None);
+        assert_eq!(got[3].word_count, 0);
+    }
+
+    #[test]
+    fn empty_and_invalid() {
+        assert_eq!(parse(&rss(""), FEED_URL, NOW), Ok(vec![]));
+        assert!(matches!(parse(b"", FEED_URL, NOW), Err(FeedError::Parse(_))));
+        assert!(matches!(parse(b"<html>not a feed</html>", FEED_URL, NOW), Err(FeedError::Parse(_))));
+    }
+
+    #[test]
+    fn clean_author_table() {
+        let cases = [
+            ("Jane Doe", Some("Jane Doe")),
+            ("  Jane   Doe ", Some("Jane Doe")),
+            ("By Jane Doe", Some("Jane Doe")),
+            ("jane@example.com (Jane Doe)", Some("Jane Doe")),
+            ("jane@example.com", None),
+            ("", None),
+            ("Reuters (Staff)", Some("Reuters (Staff)")),
+            ("Анна Иванова", Some("Анна Иванова")),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                clean_author(input).map(|a| a.display_name),
+                expected.map(String::from),
+                "input: {input:?}"
+            );
+        }
+        assert_eq!(
+            clean_author("Анна Иванова").map(|a| a.name_normalized),
+            Some("анна иванова".to_string())
+        );
+    }
 }
