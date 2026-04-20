@@ -1260,6 +1260,7 @@ name = "worker-app"
 version = "0.1.0"
 dependencies = [
  "core",
+ "futures-util",
  "serde",
  "serde_json",
  "worker",
