@@ -100,6 +100,14 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .await
 }
 
+#[event(scheduled)]
+async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    match ingest::enqueue_due(&env).await {
+        Ok(n) => console_log!("cron: enqueued {n} sources"),
+        Err(e) => console_error!("cron: enqueue failed: {e}"),
+    }
+}
+
 #[event(queue)]
 async fn queue(batch: MessageBatch<IngestJob>, env: Env, _ctx: Context) -> Result<()> {
     for message in batch.messages()? {

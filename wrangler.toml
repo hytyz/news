@@ -2,6 +2,10 @@ name = "news"
 main = "crates/worker/build/index.js"
 compatibility_date = "2026-03-15"
 
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "news.ytyz.ca", custom_domain = true }]
+
 [build]
 command = "worker-build --release"
 cwd = "crates/worker"
@@ -14,3 +18,17 @@ binding = "DB"
 database_name = "news"
 database_id = "829e394f-74ba-43bd-874e-f68c9a171e85"
 migrations_dir = "migrations"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[[queues.producers]]
+binding = "INGEST"
+queue = "news-ingest"
+
+[[queues.consumers]]
+queue = "news-ingest"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 3
+dead_letter_queue = "news-ingest-dlq"
