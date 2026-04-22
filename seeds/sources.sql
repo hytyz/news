@@ -1,0 +1,25 @@
+INSERT OR IGNORE INTO sources
+    (name, url, kind, language, country, category_hint, fetch_interval_min,
+     state_media, state_aligned, paywalled, primary_source, opinion_default, always_classify)
+VALUES
+    ('CISA advisories',   'https://www.cisa.gov/cybersecurity-advisories/all.xml', 'rss',  'en', 'US', 'cybersecurity',  30, 0, 0, 0, 1, 0, 1),
+    ('BleepingComputer',  'https://www.bleepingcomputer.com/feed/',                'rss',  'en', 'US', 'cybersecurity',  15, 0, 0, 0, 0, 0, 0),
+    ('The Record',        'https://therecord.media/feed',                          'rss',  'en', 'US', 'cybersecurity',  15, 0, 0, 0, 0, 0, 0),
+    ('IEEE Spectrum',     'https://spectrum.ieee.org/feeds/feed.rss',              'rss',  'en', 'US', 'semiconductors', 60, 0, 0, 0, 0, 0, 0),
+    ('Hacker News 300+',  'https://hnrss.org/frontpage?points=300',                'rss',  'en', NULL, 'cs_languages',   30, 0, 0, 0, 0, 0, 0),
+    ('Lobsters plt/haskell/rust', 'https://lobste.rs/t/plt,haskell,rust.rss',      'rss',  'en', NULL, 'cs_languages',   30, 0, 0, 0, 0, 0, 0),
+    ('Rust blog',         'https://blog.rust-lang.org/feed.xml',                   'atom', 'en', NULL, 'cs_languages',  120, 0, 0, 0, 1, 0, 0),
+    ('LWN.net',           'https://lwn.net/headlines/rss',                         'rss',  'en', NULL, 'os_distributed', 30, 0, 0, 0, 0, 0, 0),
+    ('CNX Software',      'https://www.cnx-software.com/feed/',                    'rss',  'en', NULL, 'embedded',       60, 0, 0, 0, 0, 0, 0),
+    ('Quanta Magazine',   'https://www.quantamagazine.org/feed/',                  'rss',  'en', 'US', 'math',          120, 0, 0, 0, 0, 0, 0),
+    ('Terence Tao',       'https://terrytao.wordpress.com/feed/',                  'rss',  'en', NULL, 'math',          120, 0, 0, 0, 0, 0, 0),
+    ('STAT',              'https://www.statnews.com/feed/',                        'rss',  'en', 'US', 'health',         30, 0, 0, 0, 0, 0, 0),
+    ('BC Gov News',       'https://news.gov.bc.ca/feed',                           'rss',  'en', 'CA', 'canada_bc',      30, 0, 0, 0, 1, 0, 1),
+    ('The Tyee',          'https://thetyee.ca/rss2.xml',                           'rss',  'en', 'CA', 'canada_bc',      30, 0, 0, 0, 0, 0, 0),
+    ('NPR Politics',      'https://feeds.npr.org/1014/rss.xml',                    'rss',  'en', 'US', 'us_politics',    15, 0, 0, 0, 0, 0, 0),
+    ('BBC World',         'https://feeds.bbci.co.uk/news/world/rss.xml',           'rss',  'en', 'GB', 'geopolitics',    15, 0, 0, 0, 0, 0, 1),
+    ('Meduza',            'https://meduza.io/rss/all',                             'rss',  'ru', 'LV', 'geopolitics',    15, 0, 0, 0, 0, 0, 0),
+    ('TASS',              'https://tass.com/rss/v2.xml',                           'rss',  'en', 'RU', 'geopolitics',    15, 1, 0, 0, 0, 0, 0),
+    ('Bank of Canada',    'https://www.bankofcanada.ca/content_type/press-releases/feed/', 'rss', 'en', 'CA', 'economy', 30, 0, 0, 0, 1, 0, 1),
+    ('SCOTUSblog',        'https://www.scotusblog.com/feed/',                      'rss',  'en', 'US', 'law',            30, 0, 0, 0, 0, 0, 0),
+    ('The Race',          'https://www.the-race.com/rss/',                         'rss',  'en', 'GB', 'f1',             30, 0, 0, 0, 0, 0, 0);
