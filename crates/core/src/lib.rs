@@ -1,6 +1,9 @@
 pub mod extract;
 pub mod feed;
+pub mod images;
 pub mod labels;
+pub mod retention;
 pub mod schedule;
+pub mod search;
 pub mod timefmt;
 pub mod url;
