@@ -1,26 +1,11 @@
 use news_core::extract::snippet;
+use news_core::html::escape;
 use news_core::labels::{source_labels, Label, SourceFlags};
 use news_core::timefmt::relative;
 
 use serde_json::Value;
 
 use crate::db::SourceHealth;
-
-fn escape(input: &str) -> String {
-    input
-        .chars()
-        .fold(String::with_capacity(input.len()), |mut out, c| {
-            match c {
-                '&' => out.push_str("&amp;"),
-                '<' => out.push_str("&lt;"),
-                '>' => out.push_str("&gt;"),
-                '"' => out.push_str("&quot;"),
-                '\'' => out.push_str("&#39;"),
-                other => out.push(other),
-            }
-            out
-        })
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Screen {

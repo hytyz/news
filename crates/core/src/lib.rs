@@ -1,5 +1,6 @@
 pub mod extract;
 pub mod feed;
+pub mod html;
 pub mod images;
 pub mod labels;
 pub mod retention;
