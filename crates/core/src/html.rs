@@ -14,9 +14,59 @@ pub fn escape(input: &str) -> String {
         })
 }
 
+pub fn query_string(params: &[(&str, &str)]) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(params.iter().filter(|(_, v)| !v.is_empty()))
+        .finish()
+}
+
+pub fn local_path(next: &str) -> &str {
+    let ok = next.starts_with('/')
+        && !next.starts_with("//")
+        && !next.contains('\\')
+        && !next.chars().any(char::is_control);
+    if ok {
+        next
+    } else {
+        "/"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_string_table() {
+        let cases: [(&[(&str, &str)], &str); 5] = [
+            (&[], ""),
+            (&[("q", "")], ""),
+            (&[("q", "iran war")], "q=iran+war"),
+            (&[("q", "a&b=c"), ("status", "all")], "q=a%26b%3Dc&status=all"),
+            (&[("q", ""), ("before", "1.2")], "before=1.2"),
+        ];
+        for (params, expected) in cases {
+            assert_eq!(query_string(params), expected, "params: {params:?}");
+        }
+    }
+
+    #[test]
+    fn local_path_table() {
+        let cases = [
+            ("/", "/"),
+            ("/story/5", "/story/5"),
+            ("/archive?q=x&status=read", "/archive?q=x&status=read"),
+            ("", "/"),
+            ("story/5", "/"),
+            ("//evil.example", "/"),
+            ("/\\evil.example", "/"),
+            ("https://evil.example", "/"),
+            ("/a\nb", "/"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(local_path(input), expected, "input: {input:?}");
+        }
+    }
 
     #[test]
     fn escape_table() {

@@ -1,5 +1,5 @@
 use news_core::extract::snippet;
-use news_core::html::escape;
+use news_core::html::{escape, query_string};
 use news_core::labels::{source_labels, Label, SourceFlags};
 use news_core::timefmt::relative;
 
@@ -167,7 +167,7 @@ pub fn latest_page(items: &[Card], now: i64, older: Option<&str>, is_first: bool
         r#"<a class="btn" href="/latest">newest</a>"#.to_string()
     };
     let older = older
-        .map(|c| format!(r#"<a class="btn" href="/latest?before={}">older</a>"#, escape(c)))
+        .map(|c| format!(r#"<a class="btn" href="/latest?{}">older</a>"#, escape(&query_string(&[("before", c)]))))
         .unwrap_or_default();
     let body = format!(
         r#"<section class="page-ten">
