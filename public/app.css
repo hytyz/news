@@ -242,10 +242,32 @@ nav a.active {
 	color: var(--text-muted);
 	margin: 1.5rem 0 0.75rem;
 }
+
+.page-story {
+	max-width: 56rem;
+	margin: 3rem auto;
+	padding: 0 1rem 4rem;
+	display: grid;
+	grid-template-columns: 1fr 16rem;
+	gap: 2rem;
+}
 @media (max-width: 40rem) {
 	.page-story {
 		grid-template-columns: 1fr;
 	}
+}
+
+.search {
+	display: flex;
+	gap: 0.5rem;
+	margin-bottom: 1.5rem;
+}
+.search input[type="text"] {
+	flex: 1;
+	min-width: 0;
+	padding: 0.5rem 0.75rem;
+	font-size: 1rem;
+	border: 2px solid var(--border);
 }
 
 .plain-list {
@@ -337,6 +359,64 @@ nav a.active {
 	margin: 0;
 	flex: none;
 }
+
+.archive-form {
+	margin-bottom: 1.5rem;
+}
+.archive-form .search {
+	margin-bottom: 0.75rem;
+}
+.filters {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.75rem;
+}
+.filters label {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+	font-size: 0.85rem;
+	color: var(--text-muted);
+}
+.filters select,
+.filters input[type="date"] {
+	padding: 0.35rem 0.5rem;
+	font-size: 1rem;
+	border: 2px solid var(--border);
+	background: var(--bg);
+	color: var(--text);
+}
+
+.story-main {
+	min-width: 0;
+}
+.story-main h1 {
+	margin: 0.25rem 0 0.75rem;
+	line-height: 1.25;
+	overflow-wrap: anywhere;
+}
+.story-text p {
+	line-height: 1.6;
+	margin: 0 0 1rem;
+}
+.story-main > .labels {
+	margin-bottom: 1rem;
+}
+.story-actions {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	align-self: start;
+	position: sticky;
+	top: 1rem;
+}
+.story-actions form {
+	margin: 0;
+}
+.story-actions .btn {
+	width: 100%;
+	text-align: center;
+}
 @media (max-width: 40rem) {
 	.story-actions {
 		position: static;
@@ -348,6 +428,26 @@ nav a.active {
 	.story-actions .btn {
 		width: auto;
 	}
+}
+
+.images {
+	margin: 0 0 1rem;
+}
+.images summary {
+	cursor: pointer;
+	color: var(--accent);
+	font-size: 0.9rem;
+}
+.image-list {
+	display: flex;
+	flex-direction: column;
+	gap: 0.75rem;
+	margin-top: 0.75rem;
+}
+.image-list img {
+	max-width: 100%;
+	height: auto;
+	border: 2px solid var(--border-subtle);
 }
 .push-controls[hidden],
 [data-push][hidden] {

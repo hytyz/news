@@ -17,6 +17,18 @@
 		});
 	}
 
+	document.addEventListener('click', function (e) {
+		var btn = e.target.closest('[data-copy]');
+		if (!btn || !navigator.clipboard) return;
+		navigator.clipboard.writeText(btn.getAttribute('data-copy')).then(function () {
+			var label = btn.textContent;
+			btn.textContent = 'copied';
+			setTimeout(function () {
+				btn.textContent = label;
+			}, 1500);
+		});
+	});
+
 	if ('serviceWorker' in navigator) {
 		navigator.serviceWorker.register('/sw.js').catch(function () {});
 	}

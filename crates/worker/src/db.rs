@@ -282,6 +282,51 @@ pub async fn latest_unread(db: &D1Database, before: Option<(i64, i64)>, limit: i
     .results()
 }
 
+pub struct ArchiveQuery<'a> {
+    pub fts: Option<&'a str>,
+    pub status: &'a str,
+    pub category: Option<&'a str>,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub before: Option<(i64, i64)>,
+    pub limit: i64,
+}
+
+pub async fn archive(db: &D1Database, q: &ArchiveQuery<'_>) -> Result<Vec<CardRow>> {
+    let (bt, bid) = q.before.unwrap_or((FAR, FAR));
+    db.prepare(concat!(
+        card_columns!(),
+        "
+         WHERE c.id IN (
+                 SELECT m.cluster_id FROM articles m
+                 WHERE (?1 IS NULL OR m.id IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?1))
+                   AND (?3 IS NULL OR m.published_at >= ?3)
+                   AND (?4 IS NULL OR m.published_at <= ?4))
+           AND (?2 = 'all'
+                OR (?2 = 'read' AND c.status = 'read')
+                OR (?2 = 'rejected' AND c.status = 'dismissed')
+                OR (?2 = 'saved' AND r.saved = 1))
+           AND (?8 IS NULL OR c.category = ?8)
+         GROUP BY c.id
+         HAVING (MAX(a.published_at), c.id) < (?5, ?6)
+         ORDER BY latest_at DESC, c.id DESC
+         LIMIT ?7"
+    ))
+    .bind(&[
+        opt_text(q.fts),
+        text(q.status),
+        opt_int(q.from),
+        opt_int(q.to),
+        int(bt),
+        int(bid),
+        int(q.limit),
+        opt_text(q.category),
+    ])?
+    .all()
+    .await?
+    .results()
+}
+
 #[derive(Deserialize)]
 pub struct MemberRow {
     pub cluster_id: i64,
@@ -318,6 +363,173 @@ pub async fn members(db: &D1Database, cluster_ids: &[i64]) -> Result<Vec<MemberR
     .all()
     .await?
     .results()
+}
+
+#[derive(Deserialize)]
+pub struct Story {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    pub published_at: i64,
+    pub content_text: Option<String>,
+    pub images_json: Option<String>,
+    pub source_name: String,
+    pub author_name: Option<String>,
+    pub state_media: i64,
+    pub state_aligned: i64,
+    pub paywalled: i64,
+    pub opinion_default: i64,
+    pub primary_source: i64,
+    pub is_read: i64,
+    pub saved: i64,
+    pub fetch_status: String,
+    pub fetch_note: Option<String>,
+    pub content_origin: String,
+    pub removed_at: Option<i64>,
+    pub wayback_url: Option<String>,
+    pub checked_at: Option<i64>,
+    pub cluster_category: Option<String>,
+    pub cluster_content_types: Option<String>,
+    pub language: Option<String>,
+}
+
+pub fn parse_images(json: Option<&str>) -> Vec<String> {
+    json.and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default()
+}
+
+pub async fn cluster_articles(db: &D1Database, cluster_id: i64) -> Result<Vec<Story>> {
+    db.prepare(
+        "SELECT a.id, a.url, a.title, a.published_at, a.content_text, a.images_json,
+                s.name AS source_name, au.display_name AS author_name,
+                s.state_media, s.state_aligned, s.paywalled, s.opinion_default, s.primary_source,
+                CASE WHEN c.status = 'read' THEN 1 ELSE 0 END AS is_read,
+                COALESCE(r.saved, 0) AS saved,
+                a.fetch_status, a.fetch_note, a.content_origin, a.removed_at, a.wayback_url,
+                a.checked_at, g.name AS cluster_category, c.content_types AS cluster_content_types, a.language
+         FROM articles a
+         JOIN clusters c ON c.id = a.cluster_id
+         LEFT JOIN categories g ON g.slug = c.category
+         JOIN sources s ON s.id = a.source_id
+         LEFT JOIN authors au ON au.id = a.author_id
+         LEFT JOIN reading r ON r.cluster_id = a.cluster_id
+         WHERE a.cluster_id = ?1
+         ORDER BY a.published_at",
+    )
+    .bind(&[int(cluster_id)])?
+    .all()
+    .await?
+    .results()
+}
+
+pub async fn cluster_exists(db: &D1Database, cluster_id: i64) -> Result<bool> {
+    let n: Option<i64> = db
+        .prepare("SELECT COUNT(*) AS n FROM clusters WHERE id = ?1")
+        .bind(&[int(cluster_id)])?
+        .first(Some("n"))
+        .await?;
+    Ok(n.unwrap_or(0) > 0)
+}
+
+pub async fn set_read(db: &D1Database, cluster_id: i64, read: bool, now: i64) -> Result<()> {
+    let read_at = if read { int(now) } else { JsValue::NULL };
+    let reading = db
+        .prepare(
+            "INSERT INTO reading (cluster_id, read_at) VALUES (?1, ?2)
+             ON CONFLICT (cluster_id) DO UPDATE SET read_at = excluded.read_at",
+        )
+        .bind(&[int(cluster_id), read_at])?;
+    let status = db
+        .prepare("UPDATE clusters SET status = ?2 WHERE id = ?1")
+        .bind(&[int(cluster_id), text(if read { "read" } else { "candidate" })])?;
+    db.batch(vec![reading, status]).await.map(|_| ())
+}
+
+pub async fn set_saved(db: &D1Database, cluster_id: i64, saved: bool, now: i64) -> Result<()> {
+    let saved_at = if saved { int(now) } else { JsValue::NULL };
+    db.prepare(
+        "INSERT INTO reading (cluster_id, saved, saved_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (cluster_id) DO UPDATE SET saved = excluded.saved, saved_at = excluded.saved_at",
+    )
+    .bind(&[int(cluster_id), int(i64::from(saved)), saved_at])?
+    .run()
+    .await
+    .map(|_| ())
+}
+
+pub async fn article_images(db: &D1Database, id: i64) -> Result<Option<Vec<String>>> {
+    #[derive(Deserialize)]
+    struct Row {
+        images_json: Option<String>,
+    }
+    let row: Option<Row> = db
+        .prepare("SELECT images_json FROM articles WHERE id = ?1")
+        .bind(&[int(id)])?
+        .first(None)
+        .await?;
+    Ok(row.map(|r| parse_images(r.images_json.as_deref())))
+}
+
+pub async fn link_new_clusters(db: &D1Database) -> Result<usize> {
+    #[derive(Deserialize)]
+    struct Row {
+        id: i64,
+    }
+    let rows: Vec<Row> = db
+        .prepare("SELECT id FROM articles WHERE cluster_id IS NULL ORDER BY id LIMIT 500")
+        .all()
+        .await?
+        .results()?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let stmts = rows
+        .iter()
+        .flat_map(|r| {
+            [
+                db.prepare(
+                    "INSERT INTO clusters (first_seen, updated_at, headline, source_count)
+                     SELECT published_at, fetched_at, title, 1 FROM articles
+                     WHERE id = ?1 AND cluster_id IS NULL",
+                )
+                .bind(&[int(r.id)]),
+                db.prepare("UPDATE articles SET cluster_id = last_insert_rowid() WHERE id = ?1 AND cluster_id IS NULL")
+                    .bind(&[int(r.id)]),
+            ]
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let results = db.batch(stmts).await?;
+    Ok(results
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .filter_map(|r| r.meta().ok().flatten().and_then(|m| m.changes))
+        .sum())
+}
+
+macro_rules! expired_clusters {
+    () => {
+        "SELECT c.id FROM clusters c
+         LEFT JOIN reading r ON r.cluster_id = c.id
+         WHERE c.first_seen < ?1 AND COALESCE(r.saved, 0) = 0"
+    };
+}
+
+pub async fn apply_retention(db: &D1Database, stories_before: i64, fetch_log_before: i64) -> Result<()> {
+    let stmts = vec![
+        db.prepare(concat!(
+            "DELETE FROM articles WHERE cluster_id IN (",
+            expired_clusters!(),
+            ") OR (cluster_id IS NULL AND published_at < ?1)"
+        ))
+        .bind(&[int(stories_before)])?,
+        db.prepare(concat!("DELETE FROM reading WHERE cluster_id IN (", expired_clusters!(), ")"))
+            .bind(&[int(stories_before)])?,
+        db.prepare(concat!("DELETE FROM clusters WHERE id IN (", expired_clusters!(), ")"))
+            .bind(&[int(stories_before)])?,
+        db.prepare("DELETE FROM fetch_log WHERE at < ?1")
+            .bind(&[int(fetch_log_before)])?,
+    ];
+    db.batch(stmts).await.map(|_| ())
 }
 
 #[derive(Deserialize)]

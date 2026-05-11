@@ -20,7 +20,11 @@ database_id = "829e394f-74ba-43bd-874e-f68c9a171e85"
 migrations_dir = "migrations"
 
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["*/15 * * * *", "0 11 * * *"]
+
+[[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "news-images"
 
 [[queues.producers]]
 binding = "INGEST"

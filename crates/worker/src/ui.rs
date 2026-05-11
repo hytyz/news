@@ -5,7 +5,7 @@ use news_core::timefmt::relative;
 
 use serde_json::Value;
 
-use crate::db::SourceHealth;
+use crate::db::{parse_images, SourceHealth, Story};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -96,6 +96,22 @@ fn labels_html(labels: &[Label]) -> String {
         .collect()
 }
 
+fn state_pills(is_read: bool, saved: bool, removed: bool) -> String {
+    [(removed, "removed"), (saved, "saved"), (is_read, "read")]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, t)| format!(r#"<span class="pill">{t}</span>"#))
+        .collect()
+}
+
+fn action_form(id: i64, action: &str, label: &str, next: &str, card: Option<&str>) -> String {
+    let data = card.map(|c| format!(r#" data-card="{c}""#)).unwrap_or_default();
+    format!(
+        r#"<form method="post" action="/story/{id}/{action}"{data}><input type="hidden" name="next" value="{next}" /><button type="submit" class="btn btn-small">{label}</button></form>"#,
+        next = escape(next),
+    )
+}
+
 pub struct Card {
     pub id: i64,
     pub title: String,
@@ -124,12 +140,27 @@ fn list_card(card: &Card, now: i64, next: &str, mode: ListMode) -> String {
         .as_deref()
         .map(|l| format!(r#"<p class="card-preview clamp-2">{}</p>"#, escape(&snippet(l, 300))))
         .unwrap_or_default();
+    let state = if mode == ListMode::Archive {
+        state_pills(card.is_read, card.saved, card.removed)
+    } else {
+        state_pills(false, false, card.removed)
+    };
     let updated = if card.updated { r#"<span class="pill">updated</span>"# } else { "" };
     let chip = card
         .category
         .as_deref()
         .map(|c| format!(r#"<span class="pill chip">{}</span>"#, escape(c)))
         .unwrap_or_default();
+    let read = if card.is_read {
+        String::new()
+    } else {
+        let behaviour = match mode {
+            ListMode::Ten => Some("replace"),
+            ListMode::Latest => Some("remove"),
+            ListMode::Archive => None,
+        };
+        action_form(card.id, "read", "mark read", next, behaviour)
+    };
     format!(
         r#"<article class="card" data-cluster="{id}">
 	<div class="card-head">
@@ -138,7 +169,7 @@ fn list_card(card: &Card, now: i64, next: &str, mode: ListMode) -> String {
 	</div>
 	<h2><a href="/story/{id}">{title}</a></h2>
 	{lead}
-	<div class="card-foot"><div class="labels">{chip}{updated}{labels}</div></div>
+	<div class="card-foot"><div class="labels">{chip}{updated}{state}{labels}</div><div class="card-actions">{read}</div></div>
 </article>"#,
         id = card.id,
         sources = escape(&card.sources),
@@ -178,6 +209,200 @@ pub fn latest_page(items: &[Card], now: i64, older: Option<&str>, is_first: bool
         cards = cards(items, now, "/latest", ListMode::Latest),
     );
     layout("latest", Screen::Latest, &body)
+}
+
+pub struct ArchiveForm<'a> {
+    pub q: &'a str,
+    pub status: &'a str,
+    pub category: &'a str,
+    pub from: &'a str,
+    pub to: &'a str,
+}
+
+pub fn archive_page(
+    form: &ArchiveForm<'_>,
+    categories: &[(String, String)],
+    items: &[Card],
+    now: i64,
+    older: Option<&str>,
+) -> String {
+    let option = |value: &str| {
+        let sel = if form.status == value { " selected" } else { "" };
+        format!(r#"<option value="{value}"{sel}>{value}</option>"#)
+    };
+    let category_options: String = std::iter::once((String::new(), "all".to_string()))
+        .chain(categories.iter().cloned())
+        .map(|(slug, name)| {
+            let sel = if form.category == slug { " selected" } else { "" };
+            format!(r#"<option value="{}"{sel}>{}</option>"#, escape(&slug), escape(&name))
+        })
+        .collect();
+    let params = [
+        ("q", form.q),
+        ("status", form.status),
+        ("category", form.category),
+        ("from", form.from),
+        ("to", form.to),
+    ];
+    let here = format!("/archive?{}", query_string(&params));
+    let older = older
+        .map(|c| {
+            let mut p = params.to_vec();
+            p.push(("before", c));
+            format!(r#"<a class="btn" href="/archive?{}">older</a>"#, escape(&query_string(&p)))
+        })
+        .unwrap_or_default();
+    let body = format!(
+        r#"<section class="page-archive">
+	<h1>archive</h1>
+	<form class="archive-form" method="get" action="/archive">
+		<div class="search">
+			<input type="text" name="q" value="{q}" placeholder="search" aria-label="Search the archive" />
+			<button type="submit" class="btn">search</button>
+		</div>
+		<div class="filters">
+			<label>status <select name="status">{all}{read}{saved}{rejected}</select></label>
+			<label>category <select name="category">{category_options}</select></label>
+			<label>from <input type="date" name="from" value="{from}" /></label>
+			<label>to <input type="date" name="to" value="{to}" /></label>
+		</div>
+	</form>
+	<div class="cards">{cards}</div>
+	<div class="pager">{older}</div>
+</section>"#,
+        q = escape(form.q),
+        all = option("all"),
+        read = option("read"),
+        saved = option("saved"),
+        rejected = option("rejected"),
+        from = escape(form.from),
+        to = escape(form.to),
+        cards = cards(items, now, &here, ListMode::Archive),
+    );
+    layout("archive", Screen::Archive, &body)
+}
+
+fn paragraphs(text: &str) -> String {
+    text.split("\n\n")
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| format!("<p>{}</p>", escape(p)))
+        .collect()
+}
+
+fn images_html(article_id: i64, count: usize) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    let imgs: String = (0..count)
+        .map(|n| format!(r#"<img src="/img/{article_id}/{n}" alt="" loading="lazy" />"#))
+        .collect();
+    format!(
+        r#"<details class="images"><summary>show images ({count})</summary><div class="image-list">{imgs}</div></details>"#
+    )
+}
+
+fn story_flags(s: &Story) -> SourceFlags {
+    flags(s.state_media, s.state_aligned, s.paywalled, s.primary_source, s.opinion_default)
+}
+
+fn byline(s: &Story) -> String {
+    s.author_name
+        .as_deref()
+        .map(|a| format!(" · {}", escape(a)))
+        .unwrap_or_default()
+}
+
+fn article_body(s: &Story) -> String {
+    s.content_text
+        .as_deref()
+        .map(paragraphs)
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| r#"<p class="empty">the feed had no text for this story</p>"#.to_string())
+}
+
+fn other_source(s: &Story, now: i64, rate: &str) -> String {
+    format!(
+        r#"<details class="source">
+	<summary><span class="source-name">{source}</span>{byline} · {ago}<span class="source-title">{title}</span></summary>
+	<div class="labels">{labels}</div>
+	{images}
+	<div class="story-text">{body}</div>
+	<p><a href="{url}" target="_blank" rel="noopener noreferrer">open at {source}</a></p>{rate}
+</details>"#,
+        source = escape(&s.source_name),
+        byline = byline(s),
+        ago = relative(s.published_at, now),
+        title = escape(&s.title),
+        labels = labels_html(&source_labels(story_flags(s))),
+        images = images_html(s.id, parse_images(s.images_json.as_deref()).len()),
+        body = article_body(s),
+        url = escape(&s.url),
+    )
+}
+
+pub fn story_page(
+    cluster_id: i64,
+    lead: &Story,
+    others: &[&Story],
+    now: i64,
+) -> String {
+    let next = format!("/story/{cluster_id}");
+    let rate = |_: &Story| String::new();
+    let read = if lead.is_read != 0 {
+        action_form(cluster_id, "unread", "mark unread", &next, None)
+    } else {
+        action_form(cluster_id, "read", "mark read", &next, None)
+    };
+    let save = if lead.saved != 0 {
+        action_form(cluster_id, "unsave", "unsave", &next, None)
+    } else {
+        action_form(cluster_id, "save", "save", &next, None)
+    };
+    let lead_labels = source_labels(story_flags(lead));
+    let chip = lead
+        .cluster_category
+        .as_deref()
+        .map(|c| format!(r#"<span class="pill chip">{}</span>"#, escape(c)))
+        .unwrap_or_default();
+    let url = escape(&lead.url);
+    let removed = lead.removed_at.is_some() || others.iter().any(|s| s.removed_at.is_some());
+    let list: String = others.iter().map(|s| other_source(s, now, &rate(s))).collect();
+    let sources_html = if others.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<section class="sources"><h2>also covered by {} more</h2>{list}</section>"#, others.len())
+    };
+    let (title, meta) = (
+        escape(&lead.title),
+        format!("{}{} · {}", escape(&lead.source_name), byline(lead), relative(lead.published_at, now)),
+    );
+    let main = format!(
+        r#"{images}<div class="story-text">{body}</div><p><a href="{url}" target="_blank" rel="noopener noreferrer">continue at {source}</a></p>{lead_rate}"#,
+        images = images_html(lead.id, parse_images(lead.images_json.as_deref()).len()),
+        body = article_body(lead),
+        source = escape(&lead.source_name),
+        lead_rate = rate(lead),
+    );
+    let body = format!(
+        r#"<section class="page-story">
+	<div class="story-main">
+		<p class="card-source">{meta}</p>
+		<h1>{title}</h1>
+		<div class="labels">{chip}{state}{labels}</div>
+		{main}
+		{sources_html}
+	</div>
+	<aside class="story-actions">
+		{read}
+		{save}
+		<a class="btn btn-small" href="{url}" target="_blank" rel="noopener noreferrer">open original</a>
+		<button type="button" class="btn btn-small" data-copy="{url}">copy link</button>
+	</aside>
+</section>"#,
+        state = state_pills(lead.is_read != 0, lead.saved != 0, removed),
+        labels = labels_html(&lead_labels),
+    );
+    layout(&lead.title, Screen::Other, &body)
 }
 
 fn health_table(sources: &[SourceHealth], now: i64) -> String {

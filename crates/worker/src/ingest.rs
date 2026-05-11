@@ -136,6 +136,7 @@ async fn store(
         }
         Ok(articles) => {
             let items_new = db::insert_articles(db, source.id, at, &articles).await?;
+            db::link_new_clusters(db).await?;
             let next = next_after(
                 FetchOutcome::Fresh,
                 source.fetch_interval_min,
