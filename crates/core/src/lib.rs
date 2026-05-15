@@ -3,6 +3,7 @@ pub mod feed;
 pub mod html;
 pub mod images;
 pub mod labels;
+pub mod lang;
 pub mod retention;
 pub mod schedule;
 pub mod search;
