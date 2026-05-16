@@ -14,7 +14,7 @@ fn parse(text: &str) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     let mut last_was_agent = false;
     for line in text.lines() {
-        let line = line.split('#').next().unwrap().trim();
+        let line = line.split('#').next().unwrap_or("").trim();
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
