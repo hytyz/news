@@ -5,6 +5,7 @@ pub mod images;
 pub mod labels;
 pub mod lang;
 pub mod retention;
+pub mod robots;
 pub mod schedule;
 pub mod search;
 pub mod timefmt;
