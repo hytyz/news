@@ -1,5 +1,10 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::collections::HashSet;
+
+use chrono::DateTime;
 use lol_html::html_content::ContentType;
-use lol_html::{doc_comments, element, rewrite_str, RewriteStrSettings};
+use lol_html::{doc_comments, element, rewrite_str, text, EndTagHandler, RewriteStrSettings};
 
 const DROP: &str = "script, style, noscript, template, iframe, svg, form, nav, aside";
 
@@ -59,9 +64,473 @@ pub fn snippet(text: &str, max_chars: usize) -> String {
     format!("{}…", trimmed.trim_end_matches([',', '.', ';', ':', ' ']))
 }
 
+pub const FULL_TEXT_IN_FEED: &str = "full text in feed";
+
+pub fn has_full_text(content_origin: &str, fetch_note: Option<&str>) -> bool {
+    content_origin != "feed" || fetch_note == Some(FULL_TEXT_IN_FEED)
+}
+
+const READ_MORE: [&str; 6] = [
+    "read the rest",
+    "continue reading",
+    "read more",
+    "read full article",
+    "read the full story",
+    "keep reading",
+];
+
+const ELLIPSES: [&str; 4] = ["…", "...", "[…]", "[...]"];
+
+pub fn needs_page(text: Option<&str>, max_chars: usize) -> bool {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else {
+        return true;
+    };
+    let last = text.rsplit("\n\n").next().unwrap_or(text).trim().to_lowercase();
+    text.chars().count() < max_chars
+        || ELLIPSES.iter().any(|e| text.ends_with(e))
+        || READ_MORE.iter().any(|p| last.starts_with(p))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchStatus {
+    Ok,
+    Excerpt,
+    Blocked,
+    Paywalled,
+}
+
+impl FetchStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FetchStatus::Ok => "ok",
+            FetchStatus::Excerpt => "excerpt",
+            FetchStatus::Blocked => "blocked",
+            FetchStatus::Paywalled => "paywalled",
+        }
+    }
+}
+
+const CHALLENGE_MARKERS: [&str; 8] = [
+    "<title>just a moment",
+    "<title>attention required",
+    "<title>access denied",
+    "cf-chl-",
+    "challenge-platform",
+    "g-recaptcha",
+    "h-captcha",
+    "are you a robot",
+];
+
+pub fn is_challenge(html: &str) -> bool {
+    let head: String = html.chars().take(30_000).collect::<String>().to_lowercase();
+    CHALLENGE_MARKERS.iter().any(|m| head.contains(m))
+}
+
+const PAYWALL_MIN_GAIN: f64 = 1.5;
+
+pub fn judge(
+    http_status: u16,
+    challenge: bool,
+    extracted_chars: usize,
+    excerpt_chars: usize,
+    source_paywalled: bool,
+) -> FetchStatus {
+    if matches!(http_status, 401 | 403 | 429) || challenge {
+        return FetchStatus::Blocked;
+    }
+    if !(200..300).contains(&http_status) {
+        return FetchStatus::Excerpt;
+    }
+    if excerpt_chars > 0 && extracted_chars * 2 < excerpt_chars {
+        return FetchStatus::Blocked;
+    }
+    let gain = extracted_chars as f64 / excerpt_chars.max(1) as f64;
+    if source_paywalled && gain < PAYWALL_MIN_GAIN {
+        return FetchStatus::Paywalled;
+    }
+    if extracted_chars <= excerpt_chars {
+        return FetchStatus::Excerpt;
+    }
+    FetchStatus::Ok
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Page {
+    pub text: String,
+    pub author: Option<String>,
+    pub published_at: Option<i64>,
+    pub language: Option<String>,
+    pub images: Vec<String>,
+}
+
+const SKIP: &str = "nav, aside, footer, header, form, script, style, noscript, figcaption, button";
+const BLOCK: &str = "p, h2, h3, h4, blockquote";
+const MIN_ARTICLE_CHARS: usize = 300;
+const BOILERPLATE: [&str; 6] = ["advertisement", "advert", "subscribe", "share", "share this", "related"];
+
+#[derive(Default)]
+struct Para {
+    raw: String,
+    article: Option<usize>,
+    skipped: bool,
+}
+
+#[derive(Default)]
+struct Collect {
+    skip_depth: usize,
+    articles_seen: usize,
+    article_stack: Vec<usize>,
+    block_depth: usize,
+    paras: Vec<Para>,
+    meta: Vec<(String, String)>,
+    lang: Option<String>,
+    article_imgs: Vec<String>,
+}
+
+fn clean_para(raw: &str) -> String {
+    html_escape::decode_html_entities(raw)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn extract_page(html: &str, base_url: &str) -> Page {
+    let state = Rc::new(RefCell::new(Collect::default()));
+    let (s1, s2, s3, s4, s5, s6, s7) = (
+        Rc::clone(&state),
+        Rc::clone(&state),
+        Rc::clone(&state),
+        Rc::clone(&state),
+        Rc::clone(&state),
+        Rc::clone(&state),
+        Rc::clone(&state),
+    );
+    let result = rewrite_str(
+        html,
+        RewriteStrSettings::new()
+            .append_element_content_handler(element!("html[lang]", move |el| {
+                s1.borrow_mut().lang = el.get_attribute("lang");
+                Ok(())
+            }))
+            .append_element_content_handler(element!("meta[content]", move |el| {
+                let key = el
+                    .get_attribute("property")
+                    .or_else(|| el.get_attribute("name"))
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if let Some(content) = el.get_attribute("content") {
+                    s2.borrow_mut().meta.push((key, content));
+                }
+                Ok(())
+            }))
+            .append_element_content_handler(element!(SKIP, move |el| {
+                s3.borrow_mut().skip_depth += 1;
+                let end = Rc::clone(&s3);
+                let on_end: EndTagHandler<'static> = Box::new(move |_| {
+                    let mut st = end.borrow_mut();
+                    st.skip_depth = st.skip_depth.saturating_sub(1);
+                    Ok(())
+                });
+                if let Some(handlers) = el.end_tag_handlers() {
+                    handlers.push(on_end);
+                }
+                Ok(())
+            }))
+            .append_element_content_handler(element!("article", move |el| {
+                {
+                    let mut st = s4.borrow_mut();
+                    st.articles_seen += 1;
+                    let n = st.articles_seen;
+                    st.article_stack.push(n);
+                }
+                let end = Rc::clone(&s4);
+                let on_end: EndTagHandler<'static> = Box::new(move |_| {
+                    end.borrow_mut().article_stack.pop();
+                    Ok(())
+                });
+                if let Some(handlers) = el.end_tag_handlers() {
+                    handlers.push(on_end);
+                }
+                Ok(())
+            }))
+            .append_element_content_handler(element!("article img[src]", move |el| {
+                let mut st = s5.borrow_mut();
+                if st.skip_depth == 0 {
+                    if let Some(src) = el.get_attribute("src") {
+                        st.article_imgs.push(src);
+                    }
+                }
+                Ok(())
+            }))
+            .append_element_content_handler(element!(BLOCK, move |el| {
+                {
+                    let mut st = s6.borrow_mut();
+                    let (skipped, article) = (st.skip_depth > 0, st.article_stack.last().copied());
+                    st.block_depth += 1;
+                    st.paras.push(Para { article, skipped, ..Para::default() });
+                }
+                let end = Rc::clone(&s6);
+                let on_end: EndTagHandler<'static> = Box::new(move |_| {
+                    let mut st = end.borrow_mut();
+                    st.block_depth = st.block_depth.saturating_sub(1);
+                    Ok(())
+                });
+                if let Some(handlers) = el.end_tag_handlers() {
+                    handlers.push(on_end);
+                }
+                Ok(())
+            }))
+            .append_element_content_handler(text!(BLOCK, move |t| {
+                if let Some(last) = s7.borrow_mut().paras.last_mut() {
+                    last.raw.push_str(t.as_str());
+                }
+                Ok(())
+            })),
+    );
+    if result.is_err() {
+        return Page::default();
+    }
+    let st = state.take();
+
+    let paras: Vec<(String, Option<usize>)> = st
+        .paras
+        .into_iter()
+        .filter(|p| !p.skipped)
+        .map(|p| (clean_para(&p.raw), p.article))
+        .filter(|(p, _)| !p.is_empty() && !BOILERPLATE.contains(&p.to_lowercase().as_str()))
+        .collect();
+    let text = main_text(&paras);
+
+    let meta = |keys: &[&str]| {
+        keys.iter().find_map(|k| {
+            st.meta
+                .iter()
+                .find(|(mk, v)| mk == k && !v.trim().is_empty())
+                .map(|(_, v)| v.trim().to_string())
+        })
+    };
+    let author = meta(&["author", "article:author", "parsely-author", "sailthru.author"])
+        .filter(|a| !a.starts_with("http"))
+        .and_then(|a| crate::feed::clean_author(&a))
+        .map(|a| a.display_name);
+    let published_at = meta(&["article:published_time", "og:published_time", "date", "pubdate"])
+        .and_then(|d| DateTime::parse_from_rfc3339(&d).ok())
+        .map(|d| d.timestamp());
+    let language = st
+        .lang
+        .map(|l| l.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase())
+        .filter(|l| l.len() == 2 || l.len() == 3);
+
+    let mut seen = HashSet::new();
+    let images = meta(&["og:image", "twitter:image"])
+        .into_iter()
+        .chain(st.article_imgs)
+        .filter_map(|u| resolve(&u, base_url))
+        .filter(|u| seen.insert(u.clone()))
+        .take(MAX_IMAGES)
+        .collect();
+
+    Page { text, author, published_at, language, images }
+}
+
+fn main_text(paras: &[(String, Option<usize>)]) -> String {
+    let in_article = |n: usize| paras.iter().filter(move |(_, a)| *a == Some(n)).map(|(p, _)| p.as_str());
+    let best = paras
+        .iter()
+        .filter_map(|(_, a)| *a)
+        .collect::<HashSet<usize>>()
+        .into_iter()
+        .max_by_key(|n| in_article(*n).count())
+        .map(|n| join(in_article(n)))
+        .filter(|t| t.chars().count() >= MIN_ARTICLE_CHARS);
+    best.unwrap_or_else(|| join(paras.iter().map(|(p, _)| p.as_str())))
+}
+
+fn join<'a>(paras: impl Iterator<Item = &'a str>) -> String {
+    paras.collect::<Vec<_>>().join("\n\n")
+}
+
+const MAX_IMAGES: usize = 5;
+
+fn resolve(href: &str, base: &str) -> Option<String> {
+    url::Url::parse(base)
+        .ok()?
+        .join(href.trim())
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+        .map(String::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn has_full_text_table() {
+        let cases = [
+            ("extracted", None, true),
+            ("wayback", None, true),
+            ("feed", Some(FULL_TEXT_IN_FEED), true),
+            ("feed", Some("http 403"), false),
+            ("feed", None, false),
+        ];
+        for (origin, note, expected) in cases {
+            assert_eq!(has_full_text(origin, note), expected, "{origin} {note:?}");
+        }
+    }
+
+    #[test]
+    fn needs_page_table() {
+        let long = "word ".repeat(200);
+        let cases = [
+            (None, true),
+            (Some(""), true),
+            (Some("   "), true),
+            (Some("Short summary."), true),
+            (Some(long.as_str()), false),
+            (Some(&*format!("{long}and more…")), true),
+            (Some(&*format!("{long}and more...")), true),
+            (Some(&*format!("{long}[…]")), true),
+            (Some(&*format!("{long}\n\nRead the rest…")), true),
+            (Some(&*format!("{long}\n\nContinue reading at Example")), true),
+            (Some(&*format!("{long}\n\nThe post Foo appeared first on Bar.")), false),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(needs_page(text, 600), expected, "text: {:?}", text.map(|t| &t[t.len().saturating_sub(40)..]));
+        }
+    }
+
+    #[test]
+    fn judge_table() {
+        use FetchStatus::*;
+        let cases = [
+            (200, false, 5000, 300, false, Ok),
+            (200, false, 300, 300, false, Excerpt),
+            (200, false, 100, 300, false, Blocked),
+            (200, false, 0, 0, false, Excerpt),
+            (200, false, 900, 0, false, Ok),
+            (200, true, 5000, 300, false, Blocked),
+            (403, false, 0, 300, false, Blocked),
+            (401, false, 0, 300, false, Blocked),
+            (429, false, 0, 300, false, Blocked),
+            (404, false, 0, 300, false, Excerpt),
+            (500, false, 0, 300, false, Excerpt),
+            (200, false, 400, 300, true, Paywalled),
+            (200, false, 5000, 300, true, Ok),
+            (200, false, 100, 300, true, Blocked),
+        ];
+        for (status, challenge, extracted, excerpt, paywalled, expected) in cases {
+            assert_eq!(
+                judge(status, challenge, extracted, excerpt, paywalled),
+                expected,
+                "status {status} challenge {challenge} extracted {extracted} excerpt {excerpt} paywalled {paywalled}"
+            );
+        }
+    }
+
+    #[test]
+    fn challenge_table() {
+        let cases = [
+            ("<html><head><title>Just a moment...</title></head></html>", true),
+            ("<html><script src='/cdn-cgi/challenge-platform/x.js'></script></html>", true),
+            ("<div class=\"g-recaptcha\"></div>", true),
+            ("<html><head><title>Rates rise</title></head><body><p>text</p></body></html>", false),
+            ("", false),
+        ];
+        for (html, expected) in cases {
+            assert_eq!(is_challenge(html), expected, "html: {html:?}");
+        }
+    }
+
+    const PAGE: &str = r#"<!doctype html>
+<html lang="en-GB">
+<head>
+  <title>Rates rise</title>
+  <meta property="og:image" content="/img/hero.jpg">
+  <meta name="author" content="Jane  Doe">
+  <meta property="article:published_time" content="2027-01-14T08:00:00Z">
+</head>
+<body>
+  <header><p>Site header text</p></header>
+  <nav><p>Home News Sport</p></nav>
+  <article>
+    <h2>The decision</h2>
+    <p>The central bank raised rates by a quarter point on Wednesday, its third increase this year, citing inflation that has stayed above target for eighteen months.</p>
+    <p>Officials said further increases were &quot;possible but not certain&quot;, and that they would watch wage data closely before the next meeting in March.</p>
+    <aside><p>Related: earlier coverage</p></aside>
+    <p>Advertisement</p>
+    <img src="https://cdn.example.com/chart.png">
+    <blockquote>We will do what it takes.</blockquote>
+    <script>track()</script>
+  </article>
+  <footer><p>Copyright 2027</p></footer>
+</body>
+</html>"#;
+
+    #[test]
+    fn extract_page_article() {
+        let page = extract_page(PAGE, "https://news.example.com/2027/rates");
+        assert_eq!(
+            page.text,
+            "The decision\n\nThe central bank raised rates by a quarter point on Wednesday, its third increase this year, citing inflation that has stayed above target for eighteen months.\n\nOfficials said further increases were \"possible but not certain\", and that they would watch wage data closely before the next meeting in March.\n\nWe will do what it takes."
+        );
+        assert_eq!(page.author.as_deref(), Some("Jane Doe"));
+        assert_eq!(page.published_at, Some(1_799_913_600));
+        assert_eq!(page.language.as_deref(), Some("en"));
+        assert_eq!(
+            page.images,
+            vec![
+                "https://news.example.com/img/hero.jpg".to_string(),
+                "https://cdn.example.com/chart.png".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn extract_page_without_article_uses_all_paragraphs() {
+        let html = "<html><body><nav><p>menu</p></nav><div><p>One.</p><p>Two.</p></div><footer><p>foot</p></footer></body></html>";
+        let page = extract_page(html, "https://example.com/a");
+        assert_eq!(page.text, "One.\n\nTwo.");
+        assert_eq!(page.author, None);
+        assert_eq!(page.published_at, None);
+        assert_eq!(page.language, None);
+        assert!(page.images.is_empty());
+    }
+
+    #[test]
+    fn extract_page_short_article_falls_back() {
+        let html = "<html><body><article><p>Teaser.</p></article><div><p>Body paragraph one.</p><p>Body two.</p></div></body></html>";
+        let page = extract_page(html, "https://example.com/a");
+        assert_eq!(page.text, "Teaser.\n\nBody paragraph one.\n\nBody two.");
+    }
+
+    #[test]
+    fn extract_page_picks_largest_article() {
+        let long = "Main body sentence that goes on for a while. ".repeat(10);
+        let html = format!(
+            "<article><p>Teaser.</p></article><article><p>{long}</p><p>More main body.</p></article><article><p>Other teaser.</p></article>"
+        );
+        let page = extract_page(&html, "https://example.com/a");
+        assert_eq!(page.text, format!("{}
+
+More main body.", long.trim()));
+    }
+
+    #[test]
+    fn extract_page_nested_blocks_not_duplicated() {
+        let html = "<div><blockquote><p>Quoted line.</p></blockquote><p>After.</p></div>";
+        assert_eq!(extract_page(html, "https://example.com/").text, "Quoted line.
+
+After.");
+    }
+
+    #[test]
+    fn extract_page_empty_and_garbage() {
+        assert_eq!(extract_page("", "https://example.com/").text, "");
+        assert_eq!(extract_page("not html at all", "https://example.com/").text, "");
+        let p = extract_page(r#"<meta name="author" content="https://example.com/staff/jane">"#, "https://example.com/");
+        assert_eq!(p.author, None);
+    }
 
     #[test]
     fn html_to_text_table() {
