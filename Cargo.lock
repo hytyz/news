@@ -93,6 +93,8 @@ dependencies = [
  "getrandom",
  "html-escape",
  "lol_html",
+ "serde",
+ "serde_json",
  "sha2",
  "url",
  "uuid",
