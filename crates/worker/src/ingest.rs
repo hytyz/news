@@ -128,7 +128,7 @@ async fn store(
     f: Fetched,
     max_backoff: i64,
 ) -> Result<()> {
-    match feed::parse(&f.body, &source.url, at) {
+    match feed::parse(&f.body, &source.url, at, source.language.as_deref()) {
         Err(e) => {
             let msg = e.to_string();
             console_error!("ingest: source_id={} {}: {msg}", source.id, source.name);

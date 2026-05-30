@@ -16,6 +16,7 @@ pub struct NewArticle {
     pub content_text: Option<String>,
     pub word_count: i64,
     pub images: Vec<String>,
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +44,7 @@ pub fn parse(
     bytes: &[u8],
     feed_url: &str,
     fetched_at: i64,
+    fallback_lang: Option<&str>,
 ) -> Result<Vec<NewArticle>, FeedError> {
     let feed = feed_rs::parser::Builder::new()
         .base_uri(Some(feed_url))
@@ -54,7 +56,7 @@ pub fn parse(
     Ok(feed
         .entries
         .into_iter()
-        .filter_map(|entry| to_article(entry, feed_url, fetched_at))
+        .filter_map(|entry| to_article(entry, feed_url, fetched_at, fallback_lang))
         .filter(|a| seen.insert(a.url_hash.clone()))
         .collect())
 }
@@ -63,6 +65,7 @@ fn to_article(
     entry: feed_rs::model::Entry,
     feed_url: &str,
     fetched_at: i64,
+    fallback_lang: Option<&str>,
 ) -> Option<NewArticle> {
     let url = pick_link(&entry.links, feed_url)?;
     let content_text = entry
@@ -92,7 +95,10 @@ fn to_article(
         .map(|d| d.timestamp().as_second())
         .map_or(fetched_at, |t| t.min(fetched_at));
 
+    let language = crate::lang::detect_article(&title, content_text.as_deref().unwrap_or(""), fallback_lang);
+
     Some(NewArticle {
+        language,
         url_hash: url_hash(&url),
         url,
         guid: Some(entry.id.clone()).filter(|id| !id.is_empty()),
@@ -201,7 +207,7 @@ mod tests {
             <content:encoded><![CDATA[<p>First para.</p><p>Second &amp; last.</p>]]></content:encoded>
             <media:content url="https://cdn.example.com/1.jpg" medium="image" type="image/jpeg"/>
           </item>"#);
-        let got = parse(&bytes, FEED_URL, NOW).expect("parses");
+        let got = parse(&bytes, FEED_URL, NOW, None).expect("parses");
         assert_eq!(got.len(), 1);
         let a = &got[0];
         assert_eq!(a.url, "https://example.com/a");
@@ -230,7 +236,7 @@ mod tests {
               <author><name>Ann</name></author>
               <summary>Sum</summary>
             </entry></feed>"#;
-        let got = parse(bytes, FEED_URL, NOW).expect("parses");
+        let got = parse(bytes, FEED_URL, NOW, None).expect("parses");
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].url, "https://example.com/atom");
         assert_eq!(got[0].content_text.as_deref(), Some("Sum"));
@@ -250,7 +256,7 @@ mod tests {
             <item><link>https://example.com/titled-by-body</link>
                   <description>Body becomes the title</description></item>
         "#);
-        let got = parse(&bytes, FEED_URL, NOW).expect("parses");
+        let got = parse(&bytes, FEED_URL, NOW, None).expect("parses");
         let urls: Vec<&str> = got.iter().map(|a| a.url.as_str()).collect();
         assert_eq!(
             urls,
@@ -272,10 +278,24 @@ mod tests {
     }
 
     #[test]
+    fn language_detected_with_fallback() {
+        let bytes = rss(r#"
+            <item><title>Центробанк повысил ставку</title><link>https://example.com/ru</link>
+                  <description>Центральный банк в среду снова повысил процентные ставки, сославшись на устойчивую инфляцию.</description></item>
+            <item><title>Hi</title><link>https://example.com/short</link></item>
+        "#);
+        let got = parse(&bytes, FEED_URL, NOW, Some("en")).expect("parses");
+        assert_eq!(got[0].language.as_deref(), Some("ru"));
+        assert_eq!(got[1].language.as_deref(), Some("en"));
+        let none = parse(&bytes, FEED_URL, NOW, None).expect("parses");
+        assert_eq!(none[1].language, None);
+    }
+
+    #[test]
     fn empty_and_invalid() {
-        assert_eq!(parse(&rss(""), FEED_URL, NOW), Ok(vec![]));
-        assert!(matches!(parse(b"", FEED_URL, NOW), Err(FeedError::Parse(_))));
-        assert!(matches!(parse(b"<html>not a feed</html>", FEED_URL, NOW), Err(FeedError::Parse(_))));
+        assert_eq!(parse(&rss(""), FEED_URL, NOW, None), Ok(vec![]));
+        assert!(matches!(parse(b"", FEED_URL, NOW, None), Err(FeedError::Parse(_))));
+        assert!(matches!(parse(b"<html>not a feed</html>", FEED_URL, NOW, None), Err(FeedError::Parse(_))));
     }
 
     #[test]

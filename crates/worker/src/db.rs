@@ -195,8 +195,9 @@ pub async fn insert_articles(
             db.prepare(
                 "INSERT OR IGNORE INTO articles
                    (source_id, author_id, url, url_hash, guid, title, published_at,
-                    fetched_at, content_text, content_origin, fetch_status, word_count, images_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'feed', 'ok', ?10, ?11)",
+                    fetched_at, content_text, content_origin, fetch_status, word_count, images_json,
+                    language)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'feed', 'ok', ?10, ?11, ?12)",
             )
             .bind(&[
                 int(source_id),
@@ -210,6 +211,7 @@ pub async fn insert_articles(
                 opt_text(a.content_text.as_deref()),
                 int(a.word_count),
                 text(&images),
+                opt_text(a.language.as_deref()),
             ])
         })
         .collect::<Result<Vec<_>>>()?;

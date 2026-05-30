@@ -36,9 +36,23 @@ pub fn detect(text: &str, fallback: Option<&str>) -> Option<String> {
     detected.or_else(|| fallback.map(str::to_string))
 }
 
+pub fn detect_article(title: &str, text: &str, fallback: Option<&str>) -> Option<String> {
+    detect(&format!("{title}
+
+{text}"), fallback)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detect_article_uses_title_when_text_is_short() {
+        let title = "Центральный банк снова повысил процентные ставки из-за инфляции";
+        assert_eq!(detect_article(title, "", Some("en")).as_deref(), Some("ru"));
+        assert_eq!(detect_article("", "", Some("en")).as_deref(), Some("en"));
+        assert_eq!(detect_article("Hi", "", None), None);
+    }
 
     #[test]
     fn detect_table() {

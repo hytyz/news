@@ -86,6 +86,14 @@ pub fn allowed(robots_txt: &str, agent: &str, path: &str) -> bool {
         .is_none_or(|r| r.allow)
 }
 
+pub fn from_response(status: Option<u16>, body: &str) -> Option<String> {
+    match status? {
+        200..=299 => Some(body.to_string()),
+        400..=499 => Some(String::new()),
+        _ => None,
+    }
+}
+
 pub fn agent_token(user_agent: &str) -> &str {
     user_agent.split('/').next().unwrap_or(user_agent).trim()
 }
@@ -170,6 +178,22 @@ Disallow: /
         ];
         for (pattern, path, expected) in cases {
             assert_eq!(matches(pattern, path), expected, "{pattern} vs {path}");
+        }
+    }
+
+    #[test]
+    fn from_response_table() {
+        let cases = [
+            (Some(200), "User-agent: *", Some("User-agent: *")),
+            (Some(404), "not found page", Some("")),
+            (Some(403), "", Some("")),
+            (Some(500), "", None),
+            (Some(503), "", None),
+            (Some(301), "", None),
+            (None, "", None),
+        ];
+        for (status, body, expected) in cases {
+            assert_eq!(from_response(status, body).as_deref(), expected, "{status:?}");
         }
     }
 
