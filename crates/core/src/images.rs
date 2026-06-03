@@ -27,6 +27,16 @@ pub fn pick(images: &[String], index: usize) -> Option<&str> {
     images.get(index).map(String::as_str)
 }
 
+pub fn merge(existing: &[String], found: &[String], max: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for u in existing.iter().chain(found) {
+        if out.len() < max && !out.contains(u) {
+            out.push(u.clone());
+        }
+    }
+    out
+}
+
 pub fn accept(content_type: Option<&str>, len: usize, max: usize) -> Result<String, ImageReject> {
     let mime = content_type
         .and_then(|t| t.split(';').next())
@@ -61,6 +71,15 @@ mod tests {
         assert_eq!(pick(&imgs, 1), Some("b"));
         assert_eq!(pick(&imgs, 2), None);
         assert_eq!(pick(&[], 0), None);
+    }
+
+    #[test]
+    fn merge_table() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(merge(&s(&["a"]), &s(&["b", "a", "c"]), 5), s(&["a", "b", "c"]));
+        assert_eq!(merge(&s(&[]), &s(&["a", "b"]), 1), s(&["a"]));
+        assert_eq!(merge(&s(&["a", "b"]), &s(&[]), 5), s(&["a", "b"]));
+        assert!(merge(&[], &[], 5).is_empty());
     }
 
     #[test]

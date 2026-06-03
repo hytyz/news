@@ -72,6 +72,17 @@ pub fn next_after(
     }
 }
 
+const MIN_HOST_BACKOFF_SECS: i64 = 3600;
+const MAX_QUEUE_DELAY_SECS: i64 = 43_200;
+
+pub fn host_backoff_until(retry_after_secs: Option<i64>, now: i64) -> i64 {
+    now + retry_after_secs.unwrap_or(0).max(MIN_HOST_BACKOFF_SECS)
+}
+
+pub fn retry_delay_secs(blocked_until: i64, now: i64) -> Option<u32> {
+    (blocked_until > now).then(|| (blocked_until - now).min(MAX_QUEUE_DELAY_SECS) as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +122,22 @@ mod tests {
         for (header, expected) in cases {
             assert_eq!(parse_retry_after(header, NOW), expected, "header {header:?}");
         }
+    }
+
+    #[test]
+    fn host_backoff_table() {
+        assert_eq!(host_backoff_until(None, NOW), NOW + 3600);
+        assert_eq!(host_backoff_until(Some(60), NOW), NOW + 3600);
+        assert_eq!(host_backoff_until(Some(7200), NOW), NOW + 7200);
+        assert_eq!(host_backoff_until(Some(-5), NOW), NOW + 3600);
+    }
+
+    #[test]
+    fn retry_delay_table() {
+        assert_eq!(retry_delay_secs(0, NOW), None);
+        assert_eq!(retry_delay_secs(NOW, NOW), None);
+        assert_eq!(retry_delay_secs(NOW + 90, NOW), Some(90));
+        assert_eq!(retry_delay_secs(NOW + 100_000, NOW), Some(43_200));
     }
 
     #[test]

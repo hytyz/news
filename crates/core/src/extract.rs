@@ -70,6 +70,13 @@ pub fn has_full_text(content_origin: &str, fetch_note: Option<&str>) -> bool {
     content_origin != "feed" || fetch_note == Some(FULL_TEXT_IN_FEED)
 }
 
+pub fn is_html(content_type: Option<&str>) -> bool {
+    content_type
+        .and_then(|t| t.split(';').next())
+        .map(|t| t.trim().to_ascii_lowercase())
+        .is_some_and(|t| t == "text/html" || t == "application/xhtml+xml")
+}
+
 const READ_MORE: [&str; 6] = [
     "read the rest",
     "continue reading",
@@ -376,6 +383,23 @@ mod tests {
         ];
         for (origin, note, expected) in cases {
             assert_eq!(has_full_text(origin, note), expected, "{origin} {note:?}");
+        }
+    }
+
+    #[test]
+    fn is_html_table() {
+        let cases = [
+            (Some("text/html"), true),
+            (Some("text/html; charset=utf-8"), true),
+            (Some("TEXT/HTML"), true),
+            (Some("application/xhtml+xml"), true),
+            (Some("application/pdf"), false),
+            (Some("image/png"), false),
+            (Some(""), false),
+            (None, false),
+        ];
+        for (ct, expected) in cases {
+            assert_eq!(is_html(ct), expected, "{ct:?}");
         }
     }
 
