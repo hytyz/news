@@ -115,6 +115,28 @@ impl FetchStatus {
             FetchStatus::Paywalled => "paywalled",
         }
     }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "ok" => Some(FetchStatus::Ok),
+            "excerpt" => Some(FetchStatus::Excerpt),
+            "blocked" => Some(FetchStatus::Blocked),
+            "paywalled" => Some(FetchStatus::Paywalled),
+            _ => None,
+        }
+    }
+}
+
+pub fn note(status: FetchStatus, http_status: u16, challenge: bool, removed: bool) -> Option<String> {
+    match status {
+        FetchStatus::Ok => None,
+        _ if removed => Some("removed by publisher".into()),
+        _ if challenge => Some("challenge page".into()),
+        _ if !(200..300).contains(&http_status) => Some(format!("http {http_status}")),
+        FetchStatus::Blocked => Some("page text shorter than feed".into()),
+        FetchStatus::Paywalled => Some("paywall".into()),
+        FetchStatus::Excerpt => Some("no more text on page".into()),
+    }
 }
 
 const CHALLENGE_MARKERS: [&str; 8] = [
@@ -449,6 +471,36 @@ mod tests {
                 expected,
                 "status {status} challenge {challenge} extracted {extracted} excerpt {excerpt} paywalled {paywalled}"
             );
+        }
+    }
+
+    #[test]
+    fn status_round_trip() {
+        use FetchStatus::*;
+        for st in [Ok, Excerpt, Blocked, Paywalled] {
+            assert_eq!(FetchStatus::parse(st.as_str()), Some(st));
+        }
+        assert_eq!(FetchStatus::parse("nope"), None);
+        assert_eq!(FetchStatus::parse(""), None);
+    }
+
+    #[test]
+    fn note_table() {
+        use FetchStatus::*;
+        let cases = [
+            (Ok, 200, false, false, None),
+            (Blocked, 200, true, false, Some("challenge page")),
+            (Blocked, 403, false, false, Some("http 403")),
+            (Excerpt, 404, false, false, Some("http 404")),
+            (Blocked, 200, false, false, Some("page text shorter than feed")),
+            (Paywalled, 200, false, false, Some("paywall")),
+            (Excerpt, 200, false, false, Some("no more text on page")),
+            (Excerpt, 200, false, true, Some("removed by publisher")),
+            (Excerpt, 404, false, true, Some("removed by publisher")),
+            (Ok, 200, false, true, None),
+        ];
+        for (st, http, challenge, removed, expected) in cases {
+            assert_eq!(note(st, http, challenge, removed).as_deref(), expected, "{st:?} {http} {challenge} {removed}");
         }
     }
 
