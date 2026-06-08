@@ -36,3 +36,15 @@ max_batch_size = 10
 max_batch_timeout = 5
 max_retries = 3
 dead_letter_queue = "news-ingest-dlq"
+
+[[queues.producers]]
+binding = "ENRICH"
+queue = "news-enrich"
+
+[[queues.consumers]]
+queue = "news-enrich"
+max_batch_size = 5
+max_batch_timeout = 10
+max_retries = 3
+max_concurrency = 2
+dead_letter_queue = "news-ingest-dlq"

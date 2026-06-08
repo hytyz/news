@@ -289,6 +289,42 @@ fn paragraphs(text: &str) -> String {
         .collect()
 }
 
+fn notices(s: &Story, now: i64) -> String {
+    let source = escape(&s.source_name);
+    let removed = s
+        .removed_at
+        .map(|t| format!("removed by publisher {}", relative(t, now)));
+    let wayback = s
+        .wayback_url
+        .as_deref()
+        .filter(|_| s.content_origin == "wayback")
+        .map(|u| {
+            format!(
+                r#"text recovered from the <a href="{}" target="_blank" rel="noopener noreferrer">wayback machine</a>"#,
+                escape(u)
+            )
+        });
+    let fetch = match (s.fetch_status.as_str(), s.fetch_note.as_deref()) {
+        ("blocked", Some("robots")) => Some(format!("{source} asks readers not to fetch this page, so only the feed excerpt is shown")),
+        ("blocked", Some("robots unavailable")) => Some(format!("{source} did not answer, so only the feed excerpt is shown for now")),
+        ("blocked", _) => Some(format!("{source} blocked our fetch, so only the feed excerpt is shown")),
+        ("paywalled", _) => Some(format!("paywalled: read the full story at {source}")),
+        ("excerpt", Some(n)) => Some(format!("only an excerpt was available ({})", escape(n))),
+        ("excerpt", None) => Some("full text not fetched yet".to_string()),
+        _ => None,
+    };
+    let items: String = [removed, wayback, fetch]
+        .into_iter()
+        .flatten()
+        .map(|n| format!("<p>{n}</p>"))
+        .collect();
+    if items.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<div class="notice">{items}</div>"#)
+    }
+}
+
 fn images_html(article_id: i64, count: usize) -> String {
     if count == 0 {
         return String::new();
@@ -325,6 +361,7 @@ fn other_source(s: &Story, now: i64, rate: &str) -> String {
         r#"<details class="source">
 	<summary><span class="source-name">{source}</span>{byline} · {ago}<span class="source-title">{title}</span></summary>
 	<div class="labels">{labels}</div>
+	{notices}
 	{images}
 	<div class="story-text">{body}</div>
 	<p><a href="{url}" target="_blank" rel="noopener noreferrer">open at {source}</a></p>{rate}
@@ -334,6 +371,7 @@ fn other_source(s: &Story, now: i64, rate: &str) -> String {
         ago = relative(s.published_at, now),
         title = escape(&s.title),
         labels = labels_html(&source_labels(story_flags(s))),
+        notices = notices(s, now),
         images = images_html(s.id, parse_images(s.images_json.as_deref()).len()),
         body = article_body(s),
         url = escape(&s.url),
@@ -377,7 +415,8 @@ pub fn story_page(
         format!("{}{} · {}", escape(&lead.source_name), byline(lead), relative(lead.published_at, now)),
     );
     let main = format!(
-        r#"{images}<div class="story-text">{body}</div><p><a href="{url}" target="_blank" rel="noopener noreferrer">continue at {source}</a></p>{lead_rate}"#,
+        r#"{notices}{images}<div class="story-text">{body}</div><p><a href="{url}" target="_blank" rel="noopener noreferrer">continue at {source}</a></p>{lead_rate}"#,
+        notices = notices(lead, now),
         images = images_html(lead.id, parse_images(lead.images_json.as_deref()).len()),
         body = article_body(lead),
         source = escape(&lead.source_name),

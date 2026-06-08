@@ -31,6 +31,10 @@ pub fn due_for_check(checked_at: Option<i64>, now: i64, min_interval_secs: i64) 
     checked_at.is_none_or(|t| now - t >= min_interval_secs)
 }
 
+pub fn recheck_on_open(checked_at: Option<i64>, removed: bool, now: i64) -> bool {
+    !removed && due_for_check(checked_at, now, 86_400)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,6 +67,15 @@ mod tests {
     #[test]
     fn root_article_is_not_removed_by_staying_at_root() {
         assert_eq!(verdict(200, "https://a.example/", "https://a.example/"), Verdict::Present);
+    }
+
+    #[test]
+    fn recheck_on_open_table() {
+        let now = 1_800_000_000;
+        assert!(recheck_on_open(None, false, now));
+        assert!(!recheck_on_open(None, true, now));
+        assert!(!recheck_on_open(Some(now - 3600), false, now));
+        assert!(recheck_on_open(Some(now - 86_400), false, now));
     }
 
     #[test]

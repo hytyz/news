@@ -1,14 +1,26 @@
 mod db;
+mod enrich;
 mod img;
 mod ingest;
 mod net;
 mod ui;
 
+use enrich::{EnrichJob, Outcome, RecheckJob};
 use ingest::IngestJob;
 use news_core::html::local_path;
+use news_core::removed::recheck_on_open;
 use news_core::retention::cutoffs;
 use news_core::search::{day_end, day_start, fts_query};
+use serde::Deserialize;
 use worker::*;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Job {
+    Ingest(IngestJob),
+    Enrich(EnrichJob),
+    Recheck(RecheckJob),
+}
 
 const DAILY_CRON: &str = "0 11 * * *";
 
@@ -122,6 +134,16 @@ async fn story(_req: Request, id: &str, env: &Env) -> Result<Response> {
     };
     let others: Vec<&db::Story> = rest.iter().collect();
     let now = ingest::now();
+    let due: Vec<RecheckJob> = articles
+        .iter()
+        .filter(|s| recheck_on_open(s.checked_at, s.removed_at.is_some(), now))
+        .map(|s| RecheckJob { recheck: s.id })
+        .collect();
+    if !due.is_empty() {
+        if let Err(e) = env.queue("ENRICH")?.send_batch(due).await {
+            console_error!("story: cluster_id={id} recheck enqueue failed: {e}");
+        }
+    }
     let page = ui::story_page(id, lead, &others, now);
     Response::from_html(page)
 }
@@ -215,19 +237,39 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
             Ok(()) => console_log!("cron: retention done"),
             Err(e) => console_error!("cron: retention failed: {e}"),
         }
+        match enrich::enqueue_rechecks(&env).await {
+            Ok(n) => console_log!("cron: enqueued {n} rechecks"),
+            Err(e) => console_error!("cron: recheck enqueue failed: {e}"),
+        }
         return;
     }
     match ingest::enqueue_due(&env).await {
         Ok(n) => console_log!("cron: enqueued {n} sources"),
         Err(e) => console_error!("cron: enqueue failed: {e}"),
     }
+    match enrich::enqueue_backlog(&env).await {
+        Ok(n) => console_log!("cron: enqueued {n} backlog pages"),
+        Err(e) => console_error!("cron: backlog enqueue failed: {e}"),
+    }
+}
+
+async fn run_job(env: &Env, job: &Job) -> Result<Outcome> {
+    match job {
+        Job::Ingest(j) => ingest::process(env, j).await.map(|_| Outcome::Done),
+        Job::Enrich(j) => enrich::enrich(env, j).await,
+        Job::Recheck(j) => enrich::recheck(env, j).await,
+    }
 }
 
 #[event(queue)]
-async fn queue(batch: MessageBatch<IngestJob>, env: Env, _ctx: Context) -> Result<()> {
+async fn queue(batch: MessageBatch<Job>, env: Env, _ctx: Context) -> Result<()> {
     for message in batch.messages()? {
-        match ingest::process(&env, message.body()).await {
-            Ok(_) => message.ack(),
+        match run_job(&env, message.body()).await {
+            Ok(Outcome::Done) => message.ack(),
+            Ok(Outcome::RetryIn(secs)) => {
+                let opts = QueueRetryOptionsBuilder::new().with_delay_seconds(secs).build();
+                message.retry_with_options(&opts);
+            }
             Err(e) => {
                 console_error!("queue {}: job failed, will retry: {e}", batch.queue());
                 message.retry();

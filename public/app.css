@@ -449,6 +449,17 @@ nav a.active {
 	height: auto;
 	border: 2px solid var(--border-subtle);
 }
+
+.notice {
+	border-left: 4px solid var(--border);
+	padding: 0.4rem 0.75rem;
+	margin: 0 0 1rem;
+	font-size: 0.9rem;
+	color: var(--text-muted);
+}
+.notice p {
+	margin: 0.2rem 0;
+}
 .push-controls[hidden],
 [data-push][hidden] {
 	display: none;

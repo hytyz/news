@@ -390,6 +390,13 @@ fn resolve(href: &str, base: &str) -> Option<String> {
         .map(String::from)
 }
 
+pub fn page_published(feed_published: i64, fetched_at: i64, page: Option<i64>) -> i64 {
+    match page {
+        Some(p) if feed_published >= fetched_at && p <= fetched_at && p > 0 => p,
+        _ => feed_published,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -606,6 +613,21 @@ After.");
         assert_eq!(extract_page("not html at all", "https://example.com/").text, "");
         let p = extract_page(r#"<meta name="author" content="https://example.com/staff/jane">"#, "https://example.com/");
         assert_eq!(p.author, None);
+    }
+
+    #[test]
+    fn page_published_table() {
+        let fetched = 1_800_000_000;
+        let cases = [
+            (fetched - 3600, Some(fetched - 7200), fetched - 3600),
+            (fetched, Some(fetched - 7200), fetched - 7200),
+            (fetched, Some(fetched + 7200), fetched),
+            (fetched, Some(0), fetched),
+            (fetched, None, fetched),
+        ];
+        for (feed, page, expected) in cases {
+            assert_eq!(page_published(feed, fetched, page), expected, "feed {feed} page {page:?}");
+        }
     }
 
     #[test]

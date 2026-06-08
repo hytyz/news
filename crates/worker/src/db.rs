@@ -565,3 +565,212 @@ pub async fn source_health(db: &D1Database, now: i64) -> Result<Vec<SourceHealth
     .await?
     .results()
 }
+
+#[derive(Deserialize)]
+pub struct NewText {
+    pub id: i64,
+    pub content_text: Option<String>,
+}
+
+pub async fn new_articles(db: &D1Database, source_id: i64, fetched_at: i64) -> Result<Vec<NewText>> {
+    db.prepare("SELECT id, content_text FROM articles WHERE source_id = ?1 AND fetched_at = ?2")
+        .bind(&[int(source_id), int(fetched_at)])?
+        .all()
+        .await?
+        .results()
+}
+
+#[derive(Deserialize)]
+pub struct EnrichRow {
+    pub id: i64,
+    pub url: String,
+    pub content_text: Option<String>,
+    pub content_origin: String,
+    pub fetch_status: String,
+    pub published_at: i64,
+    pub fetched_at: i64,
+    pub author_id: Option<i64>,
+    pub images_json: Option<String>,
+    pub removed_at: Option<i64>,
+    pub source_paywalled: i64,
+    pub source_language: Option<String>,
+}
+
+pub async fn enrich_row(db: &D1Database, id: i64) -> Result<Option<EnrichRow>> {
+    db.prepare(
+        "SELECT a.id, a.url, a.content_text, a.content_origin, a.fetch_status, a.published_at,
+                a.fetched_at, a.author_id, a.images_json, a.removed_at,
+                s.paywalled AS source_paywalled, s.language AS source_language
+         FROM articles a JOIN sources s ON s.id = a.source_id
+         WHERE a.id = ?1",
+    )
+    .bind(&[int(id)])?
+    .first(None)
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct HostRow {
+    pub robots_txt: Option<String>,
+    pub robots_fetched_at: Option<i64>,
+    pub blocked_until: i64,
+}
+
+pub async fn host(db: &D1Database, host: &str) -> Result<Option<HostRow>> {
+    db.prepare("SELECT robots_txt, robots_fetched_at, blocked_until FROM hosts WHERE host = ?1")
+        .bind(&[text(host)])?
+        .first(None)
+        .await
+}
+
+pub async fn save_robots(db: &D1Database, host: &str, robots_txt: &str, now: i64) -> Result<()> {
+    db.prepare(
+        "INSERT INTO hosts (host, robots_txt, robots_fetched_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (host) DO UPDATE SET robots_txt = excluded.robots_txt,
+                                          robots_fetched_at = excluded.robots_fetched_at",
+    )
+    .bind(&[text(host), text(robots_txt), int(now)])?
+    .run()
+    .await
+    .map(|_| ())
+}
+
+pub async fn block_host(db: &D1Database, host: &str, until: i64) -> Result<()> {
+    db.prepare(
+        "INSERT INTO hosts (host, blocked_until) VALUES (?1, ?2)
+         ON CONFLICT (host) DO UPDATE SET blocked_until = MAX(blocked_until, excluded.blocked_until)",
+    )
+    .bind(&[text(host), int(until)])?
+    .run()
+    .await
+    .map(|_| ())
+}
+
+pub async fn author_id_for(db: &D1Database, author: &Author) -> Result<Option<i64>> {
+    Ok(author_ids(db, &[author]).await?.first().map(|(_, id)| *id))
+}
+
+pub struct Extracted<'a> {
+    pub id: i64,
+    pub content_text: &'a str,
+    pub word_count: i64,
+    pub language: Option<&'a str>,
+    pub images_json: &'a str,
+    pub author_id: Option<i64>,
+    pub published_at: i64,
+    pub now: i64,
+}
+
+pub async fn save_extracted(db: &D1Database, e: &Extracted<'_>) -> Result<()> {
+    let update = db.prepare(
+        "UPDATE articles SET content_text = ?2, word_count = ?3, language = COALESCE(?4, language),
+                images_json = ?5, author_id = COALESCE(author_id, ?6), published_at = ?7,
+                content_origin = 'extracted', fetch_status = 'ok', fetch_note = NULL, checked_at = ?8
+         WHERE id = ?1",
+    )
+    .bind(&[
+        int(e.id),
+        text(e.content_text),
+        int(e.word_count),
+        opt_text(e.language),
+        text(e.images_json),
+        opt_int(e.author_id),
+        int(e.published_at),
+        int(e.now),
+    ])?;
+    update.run().await.map(|_| ())
+}
+
+pub async fn save_fetch_status(db: &D1Database, id: i64, status: &str, note: Option<&str>) -> Result<()> {
+    db.prepare("UPDATE articles SET fetch_status = ?2, fetch_note = ?3 WHERE id = ?1")
+        .bind(&[int(id), text(status), opt_text(note)])?
+        .run()
+        .await
+        .map(|_| ())
+}
+
+pub async fn mark_checked(db: &D1Database, id: i64, now: i64, removed: bool) -> Result<()> {
+    db.prepare(
+        "UPDATE articles SET checked_at = ?2,
+                removed_at = CASE WHEN ?3 = 1 THEN COALESCE(removed_at, ?2) ELSE removed_at END
+         WHERE id = ?1",
+    )
+    .bind(&[int(id), int(now), int(i64::from(removed))])?
+    .run()
+    .await
+    .map(|_| ())
+}
+
+pub struct FromWayback<'a> {
+    pub id: i64,
+    pub content_text: &'a str,
+    pub word_count: i64,
+    pub language: Option<&'a str>,
+    pub wayback_url: &'a str,
+}
+
+pub async fn save_wayback(db: &D1Database, w: &FromWayback<'_>) -> Result<()> {
+    let update = db.prepare(
+        "UPDATE articles SET content_text = ?2, word_count = ?3, language = COALESCE(?4, language),
+                wayback_url = ?5, content_origin = 'wayback', fetch_status = 'ok'
+         WHERE id = ?1",
+    )
+    .bind(&[
+        int(w.id),
+        text(w.content_text),
+        int(w.word_count),
+        opt_text(w.language),
+        text(w.wayback_url),
+    ])?;
+    update.run().await.map(|_| ())
+}
+
+pub async fn recheck_candidates(db: &D1Database, now: i64, recheck_days: i64, limit: i64) -> Result<Vec<i64>> {
+    #[derive(Deserialize)]
+    struct Row {
+        id: i64,
+    }
+    let rows: Vec<Row> = db
+        .prepare(
+            "SELECT a.id FROM articles a
+             JOIN reading r ON r.cluster_id = a.cluster_id
+             WHERE a.removed_at IS NULL
+               AND (r.saved = 1 OR r.read_at >= ?1)
+               AND (a.checked_at IS NULL OR a.checked_at < ?2)
+             ORDER BY a.id
+             LIMIT ?3",
+        )
+        .bind(&[int(now - recheck_days * 86_400), int(now - 86_400), int(limit)])?
+        .all()
+        .await?
+        .results()?;
+    Ok(rows.into_iter().map(|r| r.id).collect())
+}
+
+pub async fn unevaluated_articles(db: &D1Database, limit: i64) -> Result<Vec<NewText>> {
+    db.prepare(
+        "SELECT id, content_text FROM articles
+         WHERE content_origin = 'feed' AND fetch_status = 'ok' AND fetch_note IS NULL
+         ORDER BY id DESC LIMIT ?1",
+    )
+    .bind(&[int(limit)])?
+    .all()
+    .await?
+    .results()
+}
+
+pub async fn mark_evaluated(db: &D1Database, excerpt_ids: &[i64], full_ids: &[i64]) -> Result<()> {
+    let excerpts = excerpt_ids.iter().map(|&id| {
+        db.prepare("UPDATE articles SET fetch_status = 'excerpt' WHERE id = ?1")
+            .bind(&[int(id)])
+    });
+    let full = full_ids.iter().map(|&id| {
+        db.prepare("UPDATE articles SET fetch_note = ?2 WHERE id = ?1")
+            .bind(&[int(id), text(news_core::extract::FULL_TEXT_IN_FEED)])
+    });
+    let stmts = excerpts.chain(full).collect::<Result<Vec<_>>>()?;
+    if stmts.is_empty() {
+        return Ok(());
+    }
+    db.batch(stmts).await.map(|_| ())
+}
