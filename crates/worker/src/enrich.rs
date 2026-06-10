@@ -132,10 +132,13 @@ async fn gate(c: &Ctx, id: i64, url: &str, on_robots: Option<&str>) -> Result<Ga
             Ok(Gate::Stop(Outcome::Done))
         }
         Robots::Unavailable => {
+            let until = host_backoff_until(None, c.now);
+            db::block_host(&c.db, &host, until).await?;
             if let Some(status) = on_robots {
                 db::save_fetch_status(&c.db, id, status, Some("robots unavailable")).await?;
             }
-            Ok(Gate::Stop(Outcome::Done))
+            let delay = retry_delay_secs(until, c.now).unwrap_or(0);
+            Ok(Gate::Stop(Outcome::RetryIn(delay)))
         }
     }
 }
