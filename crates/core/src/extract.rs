@@ -363,14 +363,14 @@ pub fn extract_page(html: &str, base_url: &str) -> Page {
 }
 
 fn main_text(paras: &[(String, Option<usize>)]) -> String {
-    let in_article = |n: usize| paras.iter().filter(move |(_, a)| *a == Some(n)).map(|(p, _)| p.as_str());
+    let article_text = |n: usize| join(paras.iter().filter(|(_, a)| *a == Some(n)).map(|(p, _)| p.as_str()));
     let best = paras
         .iter()
         .filter_map(|(_, a)| *a)
         .collect::<HashSet<usize>>()
         .into_iter()
-        .max_by_key(|n| in_article(*n).count())
-        .map(|n| join(in_article(n)))
+        .map(article_text)
+        .max_by_key(|t| t.chars().count())
         .filter(|t| t.chars().count() >= MIN_ARTICLE_CHARS);
     best.unwrap_or_else(|| join(paras.iter().map(|(p, _)| p.as_str())))
 }
@@ -585,6 +585,20 @@ mod tests {
         let html = "<html><body><article><p>Teaser.</p></article><div><p>Body paragraph one.</p><p>Body two.</p></div></body></html>";
         let page = extract_page(html, "https://example.com/a");
         assert_eq!(page.text, "Teaser.\n\nBody paragraph one.\n\nBody two.");
+    }
+
+    #[test]
+    fn extract_page_teaser_articles_do_not_win() {
+        let teasers: String = (0..11)
+            .map(|i| format!("<article><p>Related story number {i} with a short teaser line here.</p></article>"))
+            .collect();
+        let html = format!(
+            "<html><body><div class=\"entry\"><p>Body one is the real story text, told at proper length.</p><p>Body two continues it with more detail about what happened.</p></div>{teasers}</body></html>"
+        );
+        let page = extract_page(&html, "https://example.com/a");
+        assert!(page.text.starts_with("Body one is the real story text, told at proper length.
+
+Body two continues it with more detail about what happened."));
     }
 
     #[test]
