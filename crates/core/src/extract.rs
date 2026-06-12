@@ -372,7 +372,20 @@ fn main_text(paras: &[(String, Option<usize>)]) -> String {
         .map(article_text)
         .max_by_key(|t| t.chars().count())
         .filter(|t| t.chars().count() >= MIN_ARTICLE_CHARS);
-    best.unwrap_or_else(|| join(paras.iter().map(|(p, _)| p.as_str())))
+    best.unwrap_or_else(|| join(trim_short_edges(paras.iter().map(|(p, _)| p.as_str()).collect())))
+}
+
+const EDGE_MIN_WORDS: usize = 8;
+
+fn trim_short_edges(paras: Vec<&str>) -> impl Iterator<Item = &str> {
+    let long = |p: &&str| p.split_whitespace().count() >= EDGE_MIN_WORDS;
+    let start = paras.iter().position(long);
+    let end = paras.iter().rposition(long);
+    let range = match (start, end) {
+        (Some(s), Some(e)) => s..e + 1,
+        _ => 0..paras.len(),
+    };
+    paras.into_iter().skip(range.start).take(range.len())
 }
 
 fn join<'a>(paras: impl Iterator<Item = &'a str>) -> String {
@@ -585,6 +598,21 @@ mod tests {
         let html = "<html><body><article><p>Teaser.</p></article><div><p>Body paragraph one.</p><p>Body two.</p></div></body></html>";
         let page = extract_page(html, "https://example.com/a");
         assert_eq!(page.text, "Teaser.\n\nBody paragraph one.\n\nBody two.");
+    }
+
+    #[test]
+    fn trim_short_edges_table() {
+        let long = "this paragraph has more than eight words in it";
+        let cases: [(Vec<&str>, Vec<&str>); 5] = [
+            (vec![], vec![]),
+            (vec!["By Jane", long, "Short quote.", long, "Related", "Subscriber Picks"], vec![long, "Short quote.", long]),
+            (vec![long], vec![long]),
+            (vec!["short", "also short"], vec!["short", "also short"]),
+            (vec!["short", long], vec![long]),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(trim_short_edges(input.clone()).collect::<Vec<_>>(), expected, "{input:?}");
+        }
     }
 
     #[test]
