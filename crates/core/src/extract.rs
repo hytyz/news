@@ -200,8 +200,18 @@ const BOILERPLATE: [&str; 6] = ["advertisement", "advert", "subscribe", "share",
 #[derive(Default)]
 struct Para {
     raw: String,
+    link_chars: usize,
     article: Option<usize>,
     skipped: bool,
+}
+
+const MAX_LINK_DENSITY: f64 = 0.8;
+
+impl Para {
+    fn is_link_list(&self) -> bool {
+        let total = self.raw.chars().filter(|c| !c.is_whitespace()).count();
+        total > 0 && self.link_chars as f64 / total as f64 > MAX_LINK_DENSITY
+    }
 }
 
 #[derive(Default)]
@@ -225,6 +235,7 @@ fn clean_para(raw: &str) -> String {
 
 pub fn extract_page(html: &str, base_url: &str) -> Page {
     let state = Rc::new(RefCell::new(Collect::default()));
+    let s8 = Rc::clone(&state);
     let (s1, s2, s3, s4, s5, s6, s7) = (
         Rc::clone(&state),
         Rc::clone(&state),
@@ -309,6 +320,15 @@ pub fn extract_page(html: &str, base_url: &str) -> Page {
                 }
                 Ok(())
             }))
+            .append_element_content_handler(text!("a", move |t| {
+                let mut st = s8.borrow_mut();
+                if st.block_depth > 0 {
+                    if let Some(last) = st.paras.last_mut() {
+                        last.link_chars += t.as_str().chars().filter(|c| !c.is_whitespace()).count();
+                    }
+                }
+                Ok(())
+            }))
             .append_element_content_handler(text!(BLOCK, move |t| {
                 if let Some(last) = s7.borrow_mut().paras.last_mut() {
                     last.raw.push_str(t.as_str());
@@ -324,7 +344,7 @@ pub fn extract_page(html: &str, base_url: &str) -> Page {
     let paras: Vec<(String, Option<usize>)> = st
         .paras
         .into_iter()
-        .filter(|p| !p.skipped)
+        .filter(|p| !p.skipped && !p.is_link_list())
         .map(|p| (clean_para(&p.raw), p.article))
         .filter(|(p, _)| !p.is_empty() && !BOILERPLATE.contains(&p.to_lowercase().as_str()))
         .collect();
@@ -598,6 +618,23 @@ mod tests {
         let html = "<html><body><article><p>Teaser.</p></article><div><p>Body paragraph one.</p><p>Body two.</p></div></body></html>";
         let page = extract_page(html, "https://example.com/a");
         assert_eq!(page.text, "Teaser.\n\nBody paragraph one.\n\nBody two.");
+    }
+
+    #[test]
+    fn link_lists_dropped() {
+        let html = r#"<div>
+            <p>The minister said the plan would be reviewed next spring, according to <a href="/x">a statement</a> released on Monday.</p>
+            <p><a href="/a">STAT Plus: FDA approves a drug for a rare stomach cancer today</a></p>
+            <h3><a href="/b">RFK Jr. weighs in on plan to detonate toxic material in Iowa</a></h3>
+            <p>A second paragraph of ordinary reporting continues the story with more detail here.</p>
+        </div>"#;
+        let page = extract_page(html, "https://example.com/");
+        assert_eq!(
+            page.text,
+            "The minister said the plan would be reviewed next spring, according to a statement released on Monday.
+
+A second paragraph of ordinary reporting continues the story with more detail here."
+        );
     }
 
     #[test]
