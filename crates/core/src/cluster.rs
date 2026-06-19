@@ -99,7 +99,7 @@ mod tests {
         assert_eq!(best_match(&q, short_only), None);
     }
 
-    const T: Limits = Limits { join_at: 0.85, new_at: 0.78 };
+    const T: Thresholds = Thresholds { join_at: 0.85, new_at: 0.78 };
 
     #[test]
     fn decide_table() {
