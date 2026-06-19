@@ -17,12 +17,12 @@ pub fn best_match<'a>(query: &[f32], candidates: impl IntoIterator<Item = (i64, 
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Limits {
+pub struct Thresholds {
     pub join_at: f32,
     pub new_at: f32,
 }
 
-pub fn decide(best: Option<(i64, f32)>, t: Limits) -> Decision {
+pub fn decide(best: Option<(i64, f32)>, t: Thresholds) -> Decision {
     match best {
         Some((id, s)) if s >= t.join_at => Decision::Join(id),
         Some((id, s)) if s > t.new_at => Decision::Ask(id),
