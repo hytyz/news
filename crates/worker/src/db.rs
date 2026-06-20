@@ -774,3 +774,189 @@ pub async fn mark_evaluated(db: &D1Database, excerpt_ids: &[i64], full_ids: &[i6
     }
     db.batch(stmts).await.map(|_| ())
 }
+
+fn blob(v: &[u8]) -> JsValue {
+    worker::js_sys::Uint8Array::from(v).into()
+}
+
+pub fn bytes_of(v: &JsValue) -> Option<Vec<u8>> {
+    use worker::js_sys::{Array, ArrayBuffer, Uint8Array};
+    use worker::wasm_bindgen::JsCast;
+    if let Some(a) = v.dyn_ref::<Uint8Array>() {
+        return Some(a.to_vec());
+    }
+    if let Some(b) = v.dyn_ref::<ArrayBuffer>() {
+        return Some(Uint8Array::new(b).to_vec());
+    }
+    v.dyn_ref::<Array>().map(|a| Uint8Array::new(a).to_vec())
+}
+
+#[derive(Deserialize)]
+pub struct EmbedRow {
+    pub id: i64,
+    pub source_id: i64,
+    pub cluster_id: Option<i64>,
+    pub title: String,
+    pub lead: Option<String>,
+    pub content_origin: String,
+    pub fetch_note: Option<String>,
+    pub fetched_at: i64,
+}
+
+pub async fn embed_queue(db: &D1Database, limit: i64) -> Result<Vec<EmbedRow>> {
+    db.prepare(
+        "SELECT a.id, a.source_id, a.cluster_id, a.title, substr(a.content_text, 1, 4000) AS lead,
+                a.content_origin, a.fetch_note, a.fetched_at
+         FROM articles a WHERE a.embedded_at IS NULL
+         ORDER BY a.published_at, a.id LIMIT ?1",
+    )
+    .bind(&[int(limit)])?
+    .all()
+    .await?
+    .results()
+}
+
+pub async fn save_embeddings(db: &D1Database, rows: &[(i64, Vec<u8>)], now: i64) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let stmts = rows
+        .iter()
+        .map(|(id, bytes)| save_embedding(db, *id, bytes, now))
+        .collect::<Result<Vec<_>>>()?;
+    db.batch(stmts).await.map(|_| ())
+}
+
+pub struct ActiveCluster {
+    pub id: i64,
+    pub centroid: Vec<u8>,
+    pub members: i64,
+    pub sources: Vec<i64>,
+}
+
+pub async fn active_clusters(db: &D1Database, since: i64) -> Result<Vec<ActiveCluster>> {
+    let rows = db
+        .prepare(
+            "SELECT c.id, c.member_count, c.centroid,
+                    (SELECT group_concat(DISTINCT a.source_id) FROM articles a WHERE a.cluster_id = c.id)
+             FROM clusters c
+             WHERE c.centroid IS NOT NULL AND c.updated_at >= ?1",
+        )
+        .bind(&[int(since)])?
+        .raw_js_value()
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let row: &worker::js_sys::Array = worker::wasm_bindgen::JsCast::dyn_ref(row)?;
+            Some(ActiveCluster {
+                id: row.get(0).as_f64()? as i64,
+                members: row.get(1).as_f64()? as i64,
+                centroid: bytes_of(&row.get(2))?,
+                sources: row
+                    .get(3)
+                    .as_string()
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter_map(|s| s.trim().parse().ok())
+                    .collect(),
+            })
+        })
+        .collect())
+}
+
+fn save_embedding(db: &D1Database, article_id: i64, embedding: &[u8], now: i64) -> Result<worker::D1PreparedStatement> {
+    db.prepare("UPDATE articles SET embedding = ?2, embedded_at = ?3 WHERE id = ?1")
+        .bind(&[int(article_id), blob(embedding), int(now)])
+}
+
+pub async fn start_cluster(db: &D1Database, article_id: i64, cluster_id: i64, embedding: &[u8], centroid: &[u8], now: i64) -> Result<()> {
+    let centroid = db
+        .prepare("UPDATE clusters SET centroid = ?2 WHERE id = ?1")
+        .bind(&[int(cluster_id), blob(centroid)])?;
+    db.batch(vec![save_embedding(db, article_id, embedding, now)?, centroid]).await.map(|_| ())
+}
+
+#[derive(Deserialize)]
+struct ReadingRow {
+    read_at: Option<i64>,
+    saved: i64,
+}
+
+pub async fn read_state(db: &D1Database, cluster_id: i64) -> Result<news_core::cluster::ReadState> {
+    let row: Option<ReadingRow> = db
+        .prepare("SELECT read_at, saved FROM reading WHERE cluster_id = ?1")
+        .bind(&[int(cluster_id)])?
+        .first(None)
+        .await?;
+    Ok(row.map_or_else(Default::default, |r| news_core::cluster::ReadState {
+        read: r.read_at.is_some(),
+        saved: r.saved != 0,
+    }))
+}
+
+pub struct JoinCluster<'a> {
+    pub article_id: i64,
+    pub embedding: &'a [u8],
+    pub from: i64,
+    pub to: i64,
+    pub centroid: &'a [u8],
+    pub members: i64,
+    pub mark_saved: bool,
+    pub now: i64,
+}
+
+pub async fn join_cluster(db: &D1Database, j: &JoinCluster<'_>) -> Result<()> {
+    let mut stmts = vec![
+        save_embedding(db, j.article_id, j.embedding, j.now)?,
+        db.prepare("UPDATE articles SET cluster_id = ?2 WHERE id = ?1")
+            .bind(&[int(j.article_id), int(j.to)])?,
+        db.prepare(
+            "UPDATE clusters SET centroid = ?2, member_count = ?3, updated_at = ?4,
+                    source_count = (SELECT COUNT(DISTINCT source_id) FROM articles WHERE cluster_id = ?1)
+             WHERE id = ?1",
+        )
+        .bind(&[int(j.to), blob(j.centroid), int(j.members), int(j.now)])?,
+    ];
+    if j.mark_saved {
+        stmts.push(
+            db.prepare(
+                "INSERT INTO reading (cluster_id, saved, saved_at) VALUES (?1, 1, ?2)
+                 ON CONFLICT (cluster_id) DO UPDATE SET saved = 1, saved_at = excluded.saved_at",
+            )
+            .bind(&[int(j.to), int(j.now)])?,
+        );
+    }
+    stmts.push(
+        db.prepare(
+            "DELETE FROM reading WHERE cluster_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM articles WHERE cluster_id = ?1)",
+        )
+        .bind(&[int(j.from)])?,
+    );
+    stmts.push(
+        db.prepare(
+            "DELETE FROM clusters WHERE id = ?1
+               AND NOT EXISTS (SELECT 1 FROM articles WHERE cluster_id = ?1)",
+        )
+        .bind(&[int(j.from)])?,
+    );
+    db.batch(stmts).await.map(|_| ())
+}
+
+pub async fn cluster_sample(db: &D1Database, cluster_id: i64) -> Result<Option<(String, String)>> {
+    #[derive(Deserialize)]
+    struct Row {
+        title: String,
+        lead: Option<String>,
+    }
+    let row: Option<Row> = db
+        .prepare(
+            "SELECT title, substr(content_text, 1, 800) AS lead FROM articles
+             WHERE cluster_id = ?1 ORDER BY published_at LIMIT 1",
+        )
+        .bind(&[int(cluster_id)])?
+        .first(None)
+        .await?;
+    Ok(row.map(|r| (r.title, r.lead.unwrap_or_default())))
+}

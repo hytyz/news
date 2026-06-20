@@ -76,6 +76,16 @@ pub fn parse_yes_no(reply: &str) -> bool {
         .starts_with("yes")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReadState {
+    pub read: bool,
+    pub saved: bool,
+}
+
+pub fn merge_reading(target: ReadState, moved: ReadState) -> ReadState {
+    ReadState { read: target.read, saved: target.saved || moved.saved }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +172,14 @@ mod tests {
         for (reply, expected) in cases {
             assert_eq!(parse_yes_no(reply), expected, "{reply:?}");
         }
+    }
+
+    #[test]
+    fn merge_reading_table() {
+        let r = |read, saved| ReadState { read, saved };
+        assert_eq!(merge_reading(r(false, false), r(true, true)), r(false, true));
+        assert_eq!(merge_reading(r(true, false), r(false, false)), r(true, false));
+        assert_eq!(merge_reading(r(false, true), r(false, false)), r(false, true));
+        assert_eq!(merge_reading(r(false, false), r(false, false)), r(false, false));
     }
 }

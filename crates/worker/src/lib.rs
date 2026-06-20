@@ -1,3 +1,5 @@
+mod ai;
+mod clustering;
 mod db;
 mod enrich;
 mod img;
@@ -250,6 +252,9 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     match enrich::enqueue_backlog(&env).await {
         Ok(n) => console_log!("cron: enqueued {n} backlog pages"),
         Err(e) => console_error!("cron: backlog enqueue failed: {e}"),
+    }
+    if let Err(e) = clustering::run(&env).await {
+        console_error!("cron: clustering failed: {e}");
     }
 }
 

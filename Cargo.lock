@@ -1291,6 +1291,7 @@ dependencies = [
  "core",
  "futures-util",
  "serde",
+ "serde-wasm-bindgen",
  "serde_json",
  "worker",
 ]

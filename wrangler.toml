@@ -48,3 +48,7 @@ max_batch_timeout = 10
 max_retries = 3
 max_concurrency = 2
 dead_letter_queue = "news-ingest-dlq"
+
+[ai]
+binding = "AI"
+remote = true
