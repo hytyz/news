@@ -13,7 +13,7 @@ pub fn best_match<'a>(query: &[f32], candidates: impl IntoIterator<Item = (i64, 
         .filter(|(_, c)| c.len() == query.len())
         .map(|(id, c)| (id, dot(query, c)))
         .filter(|(_, s)| s.is_finite())
-        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .max_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -107,6 +107,14 @@ mod tests {
         assert_eq!(best_match(&q, Vec::<(i64, &[f32])>::new()), None);
         let short_only: Vec<(i64, &[f32])> = vec![(3, &short)];
         assert_eq!(best_match(&q, short_only), None);
+    }
+
+    #[test]
+    fn best_match_tie_prefers_newer() {
+        let q = unit(&[1.0, 0.0]);
+        let a = unit(&[1.0, 0.0]);
+        let cands: Vec<(i64, &[f32])> = vec![(5, &a), (9, &a), (7, &a)];
+        assert_eq!(best_match(&q, cands).map(|m| m.0), Some(9));
     }
 
     const T: Thresholds = Thresholds { join_at: 0.85, new_at: 0.78 };
