@@ -122,8 +122,19 @@ async fn place(env: &Env, db: &D1Database, s: &Settings, run: &mut Run, row: &db
     let candidates = run.active.iter().filter(|c| c.id != own).map(|c| (c.id, c.centroid.as_slice()));
     let best = best_match(vector, candidates);
     let first = decide(best, s.thresholds);
-    let decision = match first {
-        Decision::Ask(target) => Decision::Join(target),
+    let decision = match within_ask_budget(first, run.stats.asked, MAX_ASKS_PER_RUN) {
+        Decision::Ask(target) => {
+            run.stats.asked += 1;
+            let lead = row.lead.as_deref().unwrap_or("");
+            match same_event(env, db, &s.same_event_model, (&row.title, lead), target).await {
+                Ok(true) => Decision::Join(target),
+                Ok(false) => Decision::New,
+                Err(e) => {
+                    console_error!("cluster: article_id={} same-event check failed: {e}", row.id);
+                    Decision::New
+                }
+            }
+        }
         d => d,
     };
     if let Decision::Join(target) = decision {
