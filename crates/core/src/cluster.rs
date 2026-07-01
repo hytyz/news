@@ -20,10 +20,18 @@ pub fn best_match<'a>(query: &[f32], candidates: impl IntoIterator<Item = (i64, 
 pub struct Thresholds {
     pub join_at: f32,
     pub new_at: f32,
+    pub same_source_ask_at: f32,
 }
 
-pub fn decide(best: Option<(i64, f32)>, t: Thresholds) -> Decision {
+pub fn decide(best: Option<(i64, f32)>, t: Thresholds, same_source: bool) -> Decision {
     match best {
+        Some((id, s)) if same_source => {
+            if s >= t.same_source_ask_at {
+                Decision::Ask(id)
+            } else {
+                Decision::New
+            }
+        }
         Some((id, s)) if s >= t.join_at => Decision::Join(id),
         Some((id, s)) if s > t.new_at => Decision::Ask(id),
         _ => Decision::New,
@@ -117,7 +125,7 @@ mod tests {
         assert_eq!(best_match(&q, cands).map(|m| m.0), Some(9));
     }
 
-    const T: Thresholds = Thresholds { join_at: 0.85, new_at: 0.78 };
+    const T: Thresholds = Thresholds { join_at: 0.85, new_at: 0.78, same_source_ask_at: 0.80 };
 
     #[test]
     fn decide_table() {
@@ -132,7 +140,22 @@ mod tests {
             (Some((4, -0.5)), Decision::New),
         ];
         for (best, expected) in cases {
-            assert_eq!(decide(best, T), expected, "{best:?}");
+            assert_eq!(decide(best, T, false), expected, "{best:?}");
+        }
+    }
+
+    #[test]
+    fn same_source_never_auto_joins() {
+        let cases = [
+            (Some((4, 0.99)), Decision::Ask(4)),
+            (Some((4, 0.85)), Decision::Ask(4)),
+            (Some((4, 0.80)), Decision::Ask(4)),
+            (Some((4, 0.799)), Decision::New),
+            (Some((4, 0.78)), Decision::New),
+            (None, Decision::New),
+        ];
+        for (best, expected) in cases {
+            assert_eq!(decide(best, T, true), expected, "{best:?}");
         }
     }
 

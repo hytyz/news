@@ -39,6 +39,7 @@ async fn settings(db: &D1Database) -> Result<Settings> {
         thresholds: Thresholds {
             join_at: db::setting(db, "cluster_join_similarity").await?,
             new_at: db::setting(db, "cluster_new_similarity").await?,
+            same_source_ask_at: db::setting(db, "cluster_same_source_similarity").await?,
         },
         window_secs: window_hours * 3600,
     })
@@ -121,7 +122,10 @@ async fn place(env: &Env, db: &D1Database, s: &Settings, run: &mut Run, row: &db
     };
     let candidates = run.active.iter().filter(|c| c.id != own).map(|c| (c.id, c.centroid.as_slice()));
     let best = best_match(vector, candidates);
-    let first = decide(best, s.thresholds);
+    let same_source = best
+        .and_then(|(id, _)| run.active.iter().find(|c| c.id == id))
+        .is_some_and(|c| c.sources.contains(&row.source_id));
+    let first = decide(best, s.thresholds, same_source);
     let decision = match within_ask_budget(first, run.stats.asked, MAX_ASKS_PER_RUN) {
         Decision::Ask(target) => {
             run.stats.asked += 1;
