@@ -30,6 +30,28 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<f32>> {
     Some(bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect())
 }
 
+const I8_TAG: u8 = 1;
+
+pub fn encode_i8(v: &[f32]) -> Vec<u8> {
+    let max = v.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+    let scale = if max > 0.0 { max / 127.0 } else { 1.0 };
+    let mut out = Vec::with_capacity(5 + v.len());
+    out.push(I8_TAG);
+    out.extend_from_slice(&scale.to_le_bytes());
+    out.extend(v.iter().map(|x| ((x / scale).round().clamp(-127.0, 127.0) as i8) as u8));
+    out
+}
+
+pub fn decode_i8(bytes: &[u8]) -> Option<Vec<f32>> {
+    match bytes {
+        [I8_TAG, s0, s1, s2, s3, rest @ ..] if !rest.is_empty() => {
+            let scale = f32::from_le_bytes([*s0, *s1, *s2, *s3]);
+            scale.is_finite().then(|| rest.iter().map(|b| f32::from(*b as i8) * scale).collect())
+        }
+        _ => None,
+    }
+}
+
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
@@ -75,6 +97,27 @@ mod tests {
         assert_eq!(decode(&bytes), Some(v));
         assert_eq!(decode(&[]), None);
         assert_eq!(decode(&[1, 2, 3]), None);
+    }
+
+    #[test]
+    fn i8_round_trip() {
+        let v = normalize(&[0.3, -0.1, 0.05, 0.9, -0.2]).expect("normalizes");
+        let bytes = encode_i8(&v);
+        assert_eq!(bytes.len(), 5 + v.len());
+        let back = decode_i8(&bytes).expect("decodes");
+        assert_eq!(back.len(), v.len());
+        assert!((dot(&v, &back) - dot(&v, &v)).abs() < 0.002);
+        let max_err = v.iter().zip(&back).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(max_err <= 0.9 / 127.0, "max error {max_err}");
+    }
+
+    #[test]
+    fn i8_edge_cases() {
+        assert_eq!(decode_i8(&encode_i8(&[0.0, 0.0])), Some(vec![0.0, 0.0]));
+        assert_eq!(decode_i8(&[]), None);
+        assert_eq!(decode_i8(&[1, 0, 0, 128, 63]), None);
+        assert_eq!(decode_i8(&encode(&[0.5, 0.25])), None);
+        assert!(!encode_i8(&[0.1; 1024]).len().is_multiple_of(4));
     }
 
     #[test]

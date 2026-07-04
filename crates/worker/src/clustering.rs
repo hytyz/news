@@ -2,7 +2,7 @@ use news_core::cluster::{
     best_match, centroid_add, decide, merge_reading, parse_yes_no, same_event_prompt, within_ask_budget,
     Decision, Thresholds, SAME_EVENT_SYSTEM,
 };
-use news_core::embed::{decode, encode, input, normalize, ready};
+use news_core::embed::{decode_i8, encode, encode_i8, input, normalize, ready};
 use worker::{console_error, console_log, D1Database, Env, Result};
 
 use crate::db;
@@ -60,7 +60,7 @@ async fn load_active(db: &D1Database, since: i64) -> Result<Vec<Active>> {
         .await?
         .into_iter()
         .filter_map(|c| {
-            Some(Active { id: c.id, centroid: decode(&c.centroid)?, members: c.members, sources: c.sources })
+            Some(Active { id: c.id, centroid: decode_i8(&c.centroid)?, members: c.members, sources: c.sources })
         })
         .collect())
 }
@@ -165,7 +165,7 @@ async fn place(env: &Env, db: &D1Database, s: &Settings, run: &mut Run, row: &db
                     embedding: &embedding,
                     from: own,
                     to: target,
-                    centroid: &encode(&centroid),
+                    centroid: &encode_i8(&centroid),
                     members,
                     mark_saved: merged.saved && !target_state.saved,
                     now,
@@ -181,7 +181,7 @@ async fn place(env: &Env, db: &D1Database, s: &Settings, run: &mut Run, row: &db
             return Ok(());
         }
     }
-    db::start_cluster(db, row.id, own, &embedding, &encode(vector), now).await?;
+    db::start_cluster(db, row.id, own, &embedding, &encode_i8(vector), now).await?;
     run.active.push(Active { id: own, centroid: vector.to_vec(), members: 1, sources: vec![row.source_id] });
     run.stats.created += 1;
     Ok(())
