@@ -67,6 +67,9 @@ async fn load_active(db: &D1Database, since: i64) -> Result<Vec<Active>> {
 
 #[derive(Default)]
 pub struct Stats {
+    pub loaded: usize,
+    pub load_ms: u64,
+    pub match_ms: u64,
     pub embedded: usize,
     pub joined: usize,
     pub created: usize,
@@ -86,8 +89,11 @@ pub async fn run(env: &Env) -> Result<Stats> {
         return Ok(Stats::default());
     }
 
+    let load_start = worker::Date::now().as_millis();
     let active = load_active(&db, now - s.window_secs).await?;
-    let mut run = Run { active, stats: Stats::default() };
+    let stats = Stats { loaded: active.len(), load_ms: worker::Date::now().as_millis() - load_start, ..Stats::default() };
+    let mut run = Run { active, stats };
+    let match_start = worker::Date::now().as_millis();
     for chunk in rows.chunks(s.batch.max(1)) {
         let texts: Vec<String> = chunk.iter().map(|r| input(&r.title, r.lead.as_deref(), s.max_chars)).collect();
         let vectors = crate::ai::Ai::new(env, &db).await?.embed("embed", &s.embed_model, &texts).await?;
@@ -98,9 +104,13 @@ pub async fn run(env: &Env) -> Result<Stats> {
             place(env, &db, &s, &mut run, row, vector, now).await?;
         }
     }
-    let stats = run.stats;
+    let mut stats = run.stats;
+    stats.match_ms = worker::Date::now().as_millis() - match_start;
     console_log!(
-        "cluster: embedded {}, joined {}, new {}, asked {}",
+        "cluster: loaded {} centroids in {} ms, clustered in {} ms; embedded {}, joined {}, new {}, asked {}",
+        stats.loaded,
+        stats.load_ms,
+        stats.match_ms,
         stats.embedded,
         stats.joined,
         stats.created,
