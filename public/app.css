@@ -460,6 +460,49 @@ nav a.active {
 .notice p {
 	margin: 0.2rem 0;
 }
+
+.sources {
+	margin-top: 2rem;
+}
+.sources h2 {
+	font-size: 0.9rem;
+	color: var(--text-muted);
+	margin: 0 0 0.5rem;
+}
+details.source {
+	border-top: 2px solid var(--border-subtle);
+	padding: 0.6rem 0;
+}
+details.source:last-child {
+	border-bottom: 2px solid var(--border-subtle);
+}
+details.source summary {
+	cursor: pointer;
+	font-size: 0.85rem;
+	color: var(--text-muted);
+}
+details.source summary:hover {
+	color: var(--accent);
+}
+.source-name {
+	font-weight: 700;
+	color: var(--text);
+}
+.source-title {
+	display: block;
+	margin-top: 0.2rem;
+	font-size: 0.95rem;
+	color: var(--text);
+}
+details.source[open] .labels {
+	margin: 0.6rem 0;
+}
+.clamp-3 {
+	display: -webkit-box;
+	-webkit-line-clamp: 3;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
 .push-controls[hidden],
 [data-push][hidden] {
 	display: none;

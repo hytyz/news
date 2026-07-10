@@ -6,6 +6,7 @@ mod img;
 mod ingest;
 mod net;
 mod ui;
+mod views;
 
 use enrich::{EnrichJob, Outcome, RecheckJob};
 use ingest::IngestJob;
@@ -61,27 +62,7 @@ fn not_found() -> Result<Response> {
 async fn cards(db: &D1Database, rows: &[db::CardRow]) -> Result<Vec<ui::Card>> {
     let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
     let members = db::members(db, &ids).await?;
-    Ok(rows
-        .iter()
-        .filter_map(|r| {
-            let lead = members.iter().find(|m| m.cluster_id == r.id)?;
-            let flags = ui::flags(r.state_media, r.state_aligned, r.paywalled, r.primary_source, r.opinion_default);
-            Some(ui::Card {
-                id: r.id,
-                title: lead.title.clone(),
-                lead: lead.lead.clone(),
-                sources: lead.source_name.clone(),
-                latest_at: r.latest_at,
-                category: None,
-                labels: news_core::labels::source_labels(flags),
-                is_read: r.is_read != 0,
-                saved: r.saved != 0,
-                removed: r.removed != 0,
-                updated: false,
-                why: None,
-            })
-        })
-        .collect())
+    Ok(views::cards(rows, &members, &views::Context { category_names: &[], why: &[] }))
 }
 
 async fn latest(req: Request, env: &Env) -> Result<Response> {
@@ -131,10 +112,9 @@ async fn story(_req: Request, id: &str, env: &Env) -> Result<Response> {
     };
     let db = db::db(env)?;
     let articles = db::cluster_articles(&db, id).await?;
-    let Some((lead, rest)) = articles.split_first() else {
+    let Some((lead, others)) = views::split_lead(&articles) else {
         return not_found();
     };
-    let others: Vec<&db::Story> = rest.iter().collect();
     let now = ingest::now();
     let due: Vec<RecheckJob> = articles
         .iter()

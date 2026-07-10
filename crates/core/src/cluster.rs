@@ -94,6 +94,21 @@ pub fn merge_reading(target: ReadState, moved: ReadState) -> ReadState {
     ReadState { read: target.read, saved: target.saved || moved.saved }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeadCandidate {
+    pub id: i64,
+    pub primary: bool,
+    pub full_text: bool,
+    pub chars: usize,
+}
+
+pub fn lead_article(candidates: &[LeadCandidate]) -> Option<i64> {
+    candidates
+        .iter()
+        .max_by_key(|c| (c.primary, c.full_text, c.chars, std::cmp::Reverse(c.id)))
+        .map(|c| c.id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,5 +227,15 @@ mod tests {
         assert_eq!(merge_reading(r(true, false), r(false, false)), r(true, false));
         assert_eq!(merge_reading(r(false, true), r(false, false)), r(false, true));
         assert_eq!(merge_reading(r(false, false), r(false, false)), r(false, false));
+    }
+
+    #[test]
+    fn lead_article_table() {
+        let c = |id, primary, full_text, chars| LeadCandidate { id, primary, full_text, chars };
+        assert_eq!(lead_article(&[]), None);
+        assert_eq!(lead_article(&[c(1, false, true, 900), c(2, false, true, 2000)]), Some(2));
+        assert_eq!(lead_article(&[c(1, false, true, 9000), c(2, true, false, 100)]), Some(2));
+        assert_eq!(lead_article(&[c(1, false, false, 9000), c(2, false, true, 100)]), Some(2));
+        assert_eq!(lead_article(&[c(3, false, true, 500), c(2, false, true, 500)]), Some(2));
     }
 }
