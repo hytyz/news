@@ -189,13 +189,14 @@ pub async fn enrich(env: &Env, job: &EnrichJob) -> Result<Outcome> {
 
     let html = fetched.text();
     let challenge = is_challenge(&html);
-    let page = if success { extract_page(&html, &fetched.final_url) } else { Page::default() };
+    let page = if success && !removed { extract_page(&html, &fetched.final_url) } else { Page::default() };
     let status = judge(
         fetched.status,
         challenge,
         page.text.chars().count(),
         excerpt_chars,
         row.source_paywalled != 0,
+        removed,
     );
     console_log!("enrich: article_id={} http {} -> {}", row.id, fetched.status, status.as_str());
 

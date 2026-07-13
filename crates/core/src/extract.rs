@@ -163,11 +163,12 @@ pub fn judge(
     extracted_chars: usize,
     excerpt_chars: usize,
     source_paywalled: bool,
+    removed: bool,
 ) -> FetchStatus {
     if matches!(http_status, 401 | 403 | 429) || challenge {
         return FetchStatus::Blocked;
     }
-    if !(200..300).contains(&http_status) {
+    if removed || !(200..300).contains(&http_status) {
         return FetchStatus::Excerpt;
     }
     if excerpt_chars > 0 && extracted_chars * 2 < excerpt_chars {
@@ -507,10 +508,25 @@ mod tests {
         ];
         for (status, challenge, extracted, excerpt, paywalled, expected) in cases {
             assert_eq!(
-                judge(status, challenge, extracted, excerpt, paywalled),
+                judge(status, challenge, extracted, excerpt, paywalled, false),
                 expected,
                 "status {status} challenge {challenge} extracted {extracted} excerpt {excerpt} paywalled {paywalled}"
             );
+        }
+    }
+
+    #[test]
+    fn removed_page_is_never_ok() {
+        use FetchStatus::*;
+        let cases = [
+            (200, false, 5000, 300, false, Excerpt),
+            (200, false, 5000, 0, false, Excerpt),
+            (404, false, 0, 300, false, Excerpt),
+            (200, false, 5000, 300, true, Excerpt),
+            (200, true, 5000, 300, false, Blocked),
+        ];
+        for (status, challenge, extracted, excerpt, paywalled, expected) in cases {
+            assert_eq!(judge(status, challenge, extracted, excerpt, paywalled, true), expected, "status {status} challenge {challenge}");
         }
     }
 
