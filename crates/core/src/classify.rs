@@ -1,0 +1,188 @@
+use serde_json::Value;
+
+pub const CONTENT_TYPES: [&str; 8] = [
+    "report",
+    "analysis",
+    "opinion",
+    "primary",
+    "press_release",
+    "preprint",
+    "feature",
+    "datamined",
+];
+
+pub const NO_CATEGORY: &str = "none";
+
+const ARTICLE_CHARS: usize = 800;
+const SUBTOPIC_CHARS: usize = 60;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Label {
+    pub category: Option<String>,
+    pub subtopic: String,
+    pub importance: u8,
+    pub content_type: String,
+    pub is_breaking: bool,
+}
+
+pub fn system_prompt(categories: &[(&str, &str)]) -> String {
+    let list: String = categories
+        .iter()
+        .map(|(slug, description)| format!("- {slug}: {description}\n"))
+        .collect();
+    format!(
+        "You label news articles. Reply with JSON only, no prose: {{\"items\": [{{\"n\": <article number>, \"category\": <slug>, \"subtopic\": <2-5 words>, \"importance\": <1-10>, \"content_type\": <type>, \"is_breaking\": <true|false>}}]}} with one item per article.\n\n\
+Categories (use the slug; use \"{NO_CATEGORY}\" if none fits):\n{list}\n\
+Importance is world-level, not personal: 10 = war declared on a major power, nuclear incident, head-of-state death; 8-9 = major national or international development; 6-7 = clearly notable within its field; 4-5 = routine news; 1-3 = trivia, promotions, minor updates.\n\n\
+content_type is one of: report (straight news), analysis (explains or interprets), opinion (argues a view), primary (official statement, filing, advisory, release notes from the source itself), press_release (promotional company announcement), preprint (unreviewed research paper), feature (long-form story, profile, review), datamined (leaked or datamined content not officially announced)."
+    )
+}
+
+fn clip(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    flat.chars().take(ARTICLE_CHARS).collect()
+}
+
+pub fn user_prompt(articles: &[(&str, &str)]) -> String {
+    articles
+        .iter()
+        .enumerate()
+        .map(|(i, (title, text))| format!("Article {}:\nTitle: {}\nText: {}\n", i + 1, title.trim(), clip(text)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn json_object(reply: &str) -> Option<Value> {
+    let start = reply.find('{')?;
+    let end = reply.rfind('}')?;
+    (end > start).then(|| serde_json::from_str(&reply[start..=end]).ok()).flatten()
+}
+
+fn normalize_type(raw: &str) -> Option<String> {
+    let t = raw.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    CONTENT_TYPES.contains(&t.as_str()).then_some(t)
+}
+
+fn label_of(item: &Value, categories: &[&str]) -> Option<Label> {
+    let category = item.get("category")?.as_str()?.trim().to_ascii_lowercase();
+    let category = if category == NO_CATEGORY {
+        None
+    } else if categories.contains(&category.as_str()) {
+        Some(category)
+    } else {
+        return None;
+    };
+    let importance = item.get("importance")?.as_f64()?;
+    if !(1.0..=10.0).contains(&importance) || importance.fract() != 0.0 {
+        return None;
+    }
+    let subtopic: String = item
+        .get("subtopic")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+        .chars()
+        .take(SUBTOPIC_CHARS)
+        .collect();
+    Some(Label {
+        category,
+        subtopic,
+        importance: importance as u8,
+        content_type: normalize_type(item.get("content_type")?.as_str()?)?,
+        is_breaking: item.get("is_breaking").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+pub fn parse(reply: &str, n: usize, categories: &[&str]) -> Vec<Option<Label>> {
+    let items: Vec<Value> = json_object(reply)
+        .and_then(|v| v.get("items").and_then(Value::as_array).cloned())
+        .unwrap_or_default();
+    (1..=n)
+        .map(|k| {
+            items
+                .iter()
+                .find(|it| it.get("n").and_then(Value::as_u64) == Some(k as u64))
+                .or_else(|| (items.len() == n).then(|| &items[k - 1]))
+                .and_then(|it| label_of(it, categories))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CATS: [&str; 3] = ["cybersecurity", "games", "math"];
+
+    #[test]
+    fn prompts_contain_inputs() {
+        let sys = system_prompt(&[("games", "Path of Exile"), ("math", "Major results")]);
+        assert!(sys.contains("- games: Path of Exile\n"));
+        assert!(sys.contains("\"none\""));
+        assert!(sys.contains("datamined"));
+        let user = user_prompt(&[("Title A", "body  text"), ("Title B", &"x".repeat(2000))]);
+        assert!(user.contains("Article 1:\nTitle: Title A\nText: body text\n"));
+        assert!(user.contains("Article 2:"));
+        assert!(user.len() < 1000);
+    }
+
+    #[test]
+    fn parse_valid_batch() {
+        let reply = r#"Sure! {"items": [
+            {"n": 2, "category": "Games", "subtopic": " Path of Exile  2 league ", "importance": 6, "content_type": "datamined", "is_breaking": false},
+            {"n": 1, "category": "cybersecurity", "subtopic": "fifa breach", "importance": 7, "content_type": "Press Release", "is_breaking": true}
+        ]} hope that helps"#;
+        let got = parse(reply, 2, &CATS);
+        assert_eq!(
+            got[0],
+            Some(Label {
+                category: Some("cybersecurity".into()),
+                subtopic: "fifa breach".into(),
+                importance: 7,
+                content_type: "press_release".into(),
+                is_breaking: true
+            })
+        );
+        assert_eq!(got[1].as_ref().map(|l| l.subtopic.as_str()), Some("path of exile 2 league"));
+        assert_eq!(got[1].as_ref().and_then(|l| l.category.as_deref()), Some("games"));
+    }
+
+    #[test]
+    fn parse_rejects_bad_items_individually() {
+        let reply = r#"{"items": [
+            {"n": 1, "category": "none", "subtopic": "", "importance": 3, "content_type": "report"},
+            {"n": 2, "category": "astrology", "subtopic": "x", "importance": 5, "content_type": "report"},
+            {"n": 3, "category": "math", "subtopic": "x", "importance": 11, "content_type": "report"},
+            {"n": 4, "category": "math", "subtopic": "x", "importance": 6.5, "content_type": "report"},
+            {"n": 5, "category": "math", "subtopic": "x", "importance": 6, "content_type": "rumour"},
+            {"n": 6, "category": "math", "importance": 6, "content_type": "analysis"}
+        ]}"#;
+        let got = parse(reply, 6, &CATS);
+        assert_eq!(got[0].as_ref().map(|l| l.category.clone()), Some(None));
+        assert_eq!(got[1], None);
+        assert_eq!(got[2], None);
+        assert_eq!(got[3], None);
+        assert_eq!(got[4], None);
+        assert_eq!(got[5].as_ref().map(|l| (l.subtopic.as_str(), l.is_breaking)), Some(("", false)));
+    }
+
+    #[test]
+    fn parse_without_numbers_uses_order_only_when_counts_match() {
+        let item = r#"{"category": "math", "subtopic": "x", "importance": 5, "content_type": "report"}"#;
+        let two = format!(r#"{{"items": [{item}, {item}]}}"#);
+        assert!(parse(&two, 2, &CATS).iter().all(Option::is_some));
+        assert!(parse(&two, 3, &CATS).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn parse_garbage() {
+        assert_eq!(parse("", 2, &CATS), vec![None, None]);
+        assert_eq!(parse("no json here", 1, &CATS), vec![None]);
+        assert_eq!(parse("{\"items\": 5}", 1, &CATS), vec![None]);
+        assert_eq!(parse("{broken", 1, &CATS), vec![None]);
+        assert!(parse("{}", 0, &CATS).is_empty());
+    }
+}

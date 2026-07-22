@@ -1,3 +1,4 @@
+pub mod classify;
 pub mod cluster;
 pub mod embed;
 pub mod extract;
@@ -6,6 +7,7 @@ pub mod html;
 pub mod images;
 pub mod labels;
 pub mod lang;
+pub mod prefilter;
 pub mod removed;
 pub mod retention;
 pub mod robots;
