@@ -12,7 +12,11 @@ pub mod removed;
 pub mod retention;
 pub mod robots;
 pub mod schedule;
+pub mod scoring;
 pub mod search;
+pub mod slots;
 pub mod timefmt;
 pub mod url;
 pub mod wayback;
+
+pub const MAIN_SLOTS: usize = 10;
