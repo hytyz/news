@@ -55,6 +55,20 @@ pub fn source_labels(f: SourceFlags) -> Vec<Label> {
     .collect()
 }
 
+pub fn story_labels(f: SourceFlags, content_types: &[String]) -> Vec<Label> {
+    let has = |t: &str| content_types.iter().any(|c| c == t);
+    let all_opinion = !content_types.is_empty() && content_types.iter().all(|c| c == "opinion");
+    let extra = [
+        (all_opinion && !f.opinion_default).then_some(Label::Opinion),
+        has("datamined").then_some(Label::Datamined),
+        has("preprint").then_some(Label::Preprint),
+    ];
+    let mut labels = source_labels(f);
+    let at = labels.iter().position(|l| matches!(l, Label::Primary | Label::Paywalled)).unwrap_or(labels.len());
+    labels.splice(at..at, extra.into_iter().flatten());
+    labels
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +98,26 @@ mod tests {
         ];
         for (flags, expected) in cases {
             assert_eq!(source_labels(flags), expected, "{flags:?}");
+        }
+    }
+
+    #[test]
+    fn story_labels_table() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let none = SourceFlags::default();
+        let state = SourceFlags { state_media: true, primary_source: true, ..none };
+        let cases = [
+            (none, s(&[]), vec![]),
+            (none, s(&["report"]), vec![]),
+            (none, s(&["opinion"]), vec![Opinion]),
+            (none, s(&["opinion", "report"]), vec![]),
+            (SourceFlags { opinion_default: true, ..none }, s(&["opinion"]), vec![Opinion]),
+            (none, s(&["datamined", "report"]), vec![Datamined]),
+            (none, s(&["preprint", "report"]), vec![Preprint]),
+            (state, s(&["datamined", "preprint"]), vec![StateMedia, Datamined, Preprint, Primary]),
+        ];
+        for (flags, types, expected) in cases {
+            assert_eq!(story_labels(flags, &types), expected, "{flags:?} {types:?}");
         }
     }
 

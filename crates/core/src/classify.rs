@@ -111,6 +111,56 @@ pub fn parse(reply: &str, n: usize, categories: &[&str]) -> Vec<Option<Label>> {
         .collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArticleLabel {
+    pub category: Option<String>,
+    pub subtopic: String,
+    pub importance: u8,
+    pub content_type: String,
+    pub is_lead: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterLabel {
+    pub category: Option<String>,
+    pub subtopic: String,
+    pub importance: u8,
+    pub content_types: Vec<String>,
+}
+
+pub fn summarize(labels: &[ArticleLabel]) -> Option<ClusterLabel> {
+    let lead = labels.iter().find(|l| l.is_lead).or_else(|| labels.first())?;
+    let mut tally: Vec<(Option<&String>, usize)> = Vec::new();
+    for l in labels {
+        match tally.iter_mut().find(|(c, _)| *c == l.category.as_ref()) {
+            Some(entry) => entry.1 += 1,
+            None => tally.push((l.category.as_ref(), 1)),
+        }
+    }
+    let top = tally.iter().map(|(_, n)| *n).max().unwrap_or(0);
+    let winners: Vec<Option<&String>> = tally.iter().filter(|(_, n)| *n == top).map(|(c, _)| *c).collect();
+    let category = if winners.contains(&lead.category.as_ref()) {
+        lead.category.clone()
+    } else {
+        winners.first().copied().flatten().cloned()
+    };
+    let subtopic = labels
+        .iter()
+        .filter(|l| l.category == category && !l.subtopic.is_empty())
+        .max_by_key(|l| (l.importance, l.is_lead))
+        .map(|l| l.subtopic.clone())
+        .unwrap_or_default();
+    let mut content_types: Vec<String> = labels.iter().map(|l| l.content_type.clone()).collect();
+    content_types.sort();
+    content_types.dedup();
+    Some(ClusterLabel {
+        category,
+        subtopic,
+        importance: labels.iter().map(|l| l.importance).max().unwrap_or(1),
+        content_types,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +234,42 @@ mod tests {
         assert_eq!(parse("{\"items\": 5}", 1, &CATS), vec![None]);
         assert_eq!(parse("{broken", 1, &CATS), vec![None]);
         assert!(parse("{}", 0, &CATS).is_empty());
+    }
+
+    fn al(category: Option<&str>, importance: u8, content_type: &str, is_lead: bool) -> ArticleLabel {
+        ArticleLabel {
+            category: category.map(String::from),
+            subtopic: format!("{}-{importance}", category.unwrap_or("none")),
+            importance,
+            content_type: content_type.into(),
+            is_lead,
+        }
+    }
+
+    #[test]
+    fn summarize_table() {
+        assert_eq!(summarize(&[]), None);
+        let one = summarize(&[al(Some("math"), 6, "report", true)]).expect("one");
+        assert_eq!((one.category.as_deref(), one.importance), (Some("math"), 6));
+
+        let majority = summarize(&[
+            al(Some("games"), 5, "report", true),
+            al(Some("cybersecurity"), 8, "analysis", false),
+            al(Some("cybersecurity"), 6, "report", false),
+        ])
+        .expect("majority");
+        assert_eq!(majority.category.as_deref(), Some("cybersecurity"));
+        assert_eq!(majority.importance, 8);
+        assert_eq!(majority.subtopic, "cybersecurity-8");
+        assert_eq!(majority.content_types, vec!["analysis".to_string(), "report".to_string()]);
+
+        let tie = summarize(&[al(Some("games"), 5, "report", false), al(Some("math"), 7, "report", true)])
+            .expect("tie");
+        assert_eq!(tie.category.as_deref(), Some("math"));
+
+        let none = summarize(&[al(None, 3, "report", true), al(None, 2, "report", false), al(Some("math"), 9, "report", false)])
+            .expect("none");
+        assert_eq!(none.category, None);
+        assert_eq!(none.importance, 9);
     }
 }

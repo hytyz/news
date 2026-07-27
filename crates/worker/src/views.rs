@@ -1,6 +1,6 @@
 use news_core::cluster::{lead_article, LeadCandidate};
 use news_core::extract::has_full_text;
-use news_core::labels::source_labels;
+use news_core::labels::story_labels;
 
 use crate::db::{CardRow, MemberRow, Story};
 use crate::ui::{flags, Card};
@@ -35,6 +35,7 @@ pub fn cards(rows: &[CardRow], members: &[MemberRow], ctx: &Context<'_>) -> Vec<
             let candidates: Vec<LeadCandidate> = own.iter().map(|m| candidate(m)).collect();
             let lead_id = lead_article(&candidates)?;
             let lead = own.iter().find(|m| m.id == lead_id)?;
+            let types: Vec<String> = r.content_types.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
             let source_flags = flags(r.state_media, r.state_aligned, r.paywalled, r.primary_source, r.opinion_default);
             let category = r.category.as_deref().map(|slug| {
                 ctx.category_names
@@ -50,7 +51,7 @@ pub fn cards(rows: &[CardRow], members: &[MemberRow], ctx: &Context<'_>) -> Vec<
                 sources: sources_label(&lead.source_name, lead.author_name.as_deref(), r.source_count),
                 latest_at: r.latest_at,
                 category,
-                labels: source_labels(source_flags),
+                labels: story_labels(source_flags, &types),
                 why: ctx.why.iter().find(|(id, _)| *id == r.id).map(|(_, j)| j.clone()),
                 is_read: r.is_read != 0,
                 saved: r.saved != 0,

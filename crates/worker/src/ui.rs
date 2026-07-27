@@ -1,6 +1,6 @@
 use news_core::extract::snippet;
 use news_core::html::{escape, query_string};
-use news_core::labels::{source_labels, Label, SourceFlags};
+use news_core::labels::{source_labels, story_labels, Label, SourceFlags};
 use news_core::timefmt::relative;
 
 use serde_json::Value;
@@ -396,7 +396,12 @@ pub fn story_page(
     } else {
         action_form(cluster_id, "save", "save", &next, None)
     };
-    let lead_labels = source_labels(story_flags(lead));
+    let types: Vec<String> = lead
+        .cluster_content_types
+        .as_deref()
+        .and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or_default();
+    let lead_labels = story_labels(story_flags(lead), &types);
     let chip = lead
         .cluster_category
         .as_deref()
