@@ -1,5 +1,5 @@
 use news_core::cluster::{
-    best_match, centroid_add, decide, merge_reading, parse_yes_no, same_event_prompt, within_ask_budget,
+    best_match, centroid_add, decide, may_recluster, merge_reading, parse_yes_no, same_event_prompt, within_ask_budget,
     Decision, Thresholds, SAME_EVENT_SYSTEM,
 };
 use news_core::embed::{decode_i8, encode, encode_i8, input, normalize, ready};
@@ -127,8 +127,8 @@ struct Run {
 async fn place(env: &Env, db: &D1Database, s: &Settings, run: &mut Run, row: &db::EmbedRow, vector: &[f32], now: i64) -> Result<()> {
     let embedding = encode(vector);
     let own = match row.cluster_id {
-        Some(own) => own,
-        None => return db::save_embeddings(db, &[(row.id, embedding)], now).await,
+        Some(own) if may_recluster(row.cluster_size) => own,
+        _ => return db::save_embeddings(db, &[(row.id, embedding)], now).await,
     };
     let candidates = run.active.iter().filter(|c| c.id != own).map(|c| (c.id, c.centroid.as_slice()));
     let best = best_match(vector, candidates);

@@ -801,12 +801,14 @@ pub struct EmbedRow {
     pub content_origin: String,
     pub fetch_note: Option<String>,
     pub fetched_at: i64,
+    pub cluster_size: i64,
 }
 
 pub async fn embed_queue(db: &D1Database, limit: i64) -> Result<Vec<EmbedRow>> {
     db.prepare(
         "SELECT a.id, a.source_id, a.cluster_id, a.title, substr(a.content_text, 1, 4000) AS lead,
-                a.content_origin, a.fetch_note, a.fetched_at
+                a.content_origin, a.fetch_note, a.fetched_at,
+                (SELECT COUNT(*) FROM articles m WHERE m.cluster_id = a.cluster_id) AS cluster_size
          FROM articles a WHERE a.embedded_at IS NULL
          ORDER BY a.published_at, a.id LIMIT ?1",
     )

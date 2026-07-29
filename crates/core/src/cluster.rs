@@ -38,6 +38,10 @@ pub fn decide(best: Option<(i64, f32)>, t: Thresholds, same_source: bool) -> Dec
     }
 }
 
+pub fn may_recluster(own_cluster_size: i64) -> bool {
+    own_cluster_size <= 1
+}
+
 pub fn within_ask_budget(decision: Decision, asked: usize, max_asks: usize) -> Decision {
     match decision {
         Decision::Ask(_) if asked >= max_asks => Decision::New,
@@ -115,6 +119,14 @@ mod tests {
 
     fn unit(v: &[f32]) -> Vec<f32> {
         normalize(v).expect("non-zero")
+    }
+
+    #[test]
+    fn may_recluster_table() {
+        let cases = [(0, true), (1, true), (2, false), (40, false)];
+        for (size, expected) in cases {
+            assert_eq!(may_recluster(size), expected, "{size}");
+        }
     }
 
     #[test]
