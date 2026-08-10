@@ -4,7 +4,9 @@ mod db;
 mod enrich;
 mod img;
 mod ingest;
+mod ranking;
 mod net;
+mod pages;
 mod ui;
 mod views;
 
@@ -59,25 +61,20 @@ fn not_found() -> Result<Response> {
         .map(|r| r.with_status(404))
 }
 
-async fn cards(db: &D1Database, rows: &[db::CardRow]) -> Result<Vec<ui::Card>> {
-    let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
-    let members = db::members(db, &ids).await?;
-    Ok(views::cards(rows, &members, &views::Context { category_names: &[], why: &[] }))
-}
-
 async fn latest(req: Request, env: &Env) -> Result<Response> {
     let before = parse_cursor(&param(&req.url()?, "before"));
     let db = db::db(env)?;
     let limit: i64 = db::setting(&db, "page_size").await?;
     let rows = db::latest_unread(&db, before, limit).await?;
     let older = cursor_after(&rows, limit);
-    let items = cards(&db, &rows).await?;
+    let items = pages::cards(&db, &rows, &[]).await?;
     Response::from_html(ui::latest_page(&items, ingest::now(), older.as_deref(), before.is_none()))
 }
 
 async fn archive(req: Request, env: &Env) -> Result<Response> {
     let url = req.url()?;
     let (q, from, to) = (param(&url, "q"), param(&url, "from"), param(&url, "to"));
+    let category = param(&url, "category");
     let status = match param(&url, "status").as_str() {
         "read" => "read",
         "saved" => "saved",
@@ -86,13 +83,15 @@ async fn archive(req: Request, env: &Env) -> Result<Response> {
     };
     let fts = fts_query(&q);
     let db = db::db(env)?;
+    let names = pages::category_names(&db).await?;
+    let category = names.iter().find(|(s, _)| *s == category).map(|(s, _)| s.clone()).unwrap_or_default();
     let limit: i64 = db::setting(&db, "page_size").await?;
     let rows = db::archive(
         &db,
         &db::ArchiveQuery {
             fts: fts.as_deref(),
             status,
-            category: None,
+            category: (!category.is_empty()).then_some(category.as_str()),
             from: day_start(&from),
             to: day_end(&to),
             before: parse_cursor(&param(&url, "before")),
@@ -101,9 +100,9 @@ async fn archive(req: Request, env: &Env) -> Result<Response> {
     )
     .await?;
     let older = cursor_after(&rows, limit);
-    let items = cards(&db, &rows).await?;
-    let form = ui::ArchiveForm { q: &q, status, category: "", from: &from, to: &to };
-    Response::from_html(ui::archive_page(&form, &[], &items, ingest::now(), older.as_deref()))
+    let items = pages::cards(&db, &rows, &[]).await?;
+    let form = ui::ArchiveForm { q: &q, status, category: &category, from: &from, to: &to };
+    Response::from_html(ui::archive_page(&form, &names, &items, ingest::now(), older.as_deref()))
 }
 
 async fn story(_req: Request, id: &str, env: &Env) -> Result<Response> {
@@ -140,6 +139,7 @@ async fn story_action(mut req: Request, env: &Env, id: &str, action: &str) -> Re
     }
     let cluster_id = id;
     let now = ingest::now();
+    let before: Vec<i64> = db::current_slots(&db).await?.into_iter().map(|s| s.cluster_id).collect();
     let form = req.form_data().await?;
     match action {
         "read" => db::set_read(&db, cluster_id, true, now).await?,
@@ -147,6 +147,17 @@ async fn story_action(mut req: Request, env: &Env, id: &str, action: &str) -> Re
         "save" => db::set_saved(&db, cluster_id, true, now).await?,
         "unsave" => db::set_saved(&db, cluster_id, false, now).await?,
         _ => return not_found(),
+    }
+    let replace = req.headers().get("X-Card")?.as_deref() == Some("replace");
+    if req.headers().get("X-Requested-With")?.as_deref() == Some("fetch") {
+        if replace {
+            let html = pages::replacements(&db, &before).await?;
+            return Response::from_html(html);
+        }
+        return Response::empty().map(|r| r.with_status(204));
+    }
+    if before.contains(&cluster_id) {
+        ranking::reallocate(&db, now).await?;
     }
     let next = form.get_field("next").unwrap_or_else(|| "/".to_string());
     let target = req.url()?.join(local_path(&next))?;
@@ -157,7 +168,8 @@ async fn settings(env: &Env) -> Result<Response> {
     let db = db::db(env)?;
     let rows = db::all_settings(&db).await?;
     let sources = db::source_health(&db, ingest::now()).await?;
-    Response::from_html(ui::settings_page(&rows, &sources, "", ingest::now()))
+    let ranking = pages::ranking_section(&db).await?;
+    Response::from_html(ui::settings_page(&rows, &sources, &ranking, ingest::now()))
 }
 
 async fn retention(env: &Env) -> Result<()> {
@@ -175,7 +187,7 @@ fn or_500(r: Result<Response>, title: &str, context: &str) -> Result<Response> {
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     Router::new()
-        .get_async("/", |req, ctx| async move { or_500(latest(req, &ctx.env).await, "latest", "loading articles") })
+        .get_async("/", |_, ctx| async move { or_500(pages::ten(&ctx.env).await, "the ten", "loading the ten") })
         .get_async("/latest", |req, ctx| async move {
             or_500(latest(req, &ctx.env).await, "latest", "loading articles")
         })
@@ -207,6 +219,18 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .get_async("/settings", |_, ctx| async move {
             or_500(settings(&ctx.env).await, "settings", "loading settings")
         })
+        .get_async("/settings/labels", |_, ctx| async move {
+            or_500(pages::labels(&ctx.env).await, "labelling", "loading the sample")
+        })
+        .get_async("/settings/labels/eval", |req, ctx| async move {
+            or_500(pages::eval(req, &ctx.env).await, "evaluate", "running the evaluation")
+        })
+        .post_async("/settings/labels/:id", |req, ctx| async move {
+            match ctx.param("id").and_then(|v| v.parse::<i64>().ok()) {
+                Some(id) => or_500(pages::save_label(req, &ctx.env, id).await, "labelling", "saving the label"),
+                None => not_found(),
+            }
+        })
         .or_else_any_method("/*path", |_, _| not_found())
         .run(req, env)
         .await
@@ -235,6 +259,9 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     }
     if let Err(e) = clustering::run(&env).await {
         console_error!("cron: clustering failed: {e}");
+    }
+    if let Err(e) = ranking::run(&env).await {
+        console_error!("cron: ranking failed: {e}");
     }
 }
 

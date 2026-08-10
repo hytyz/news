@@ -134,6 +134,78 @@ pub enum ListMode {
     Archive,
 }
 
+fn num(v: &Value, key: &str) -> f64 {
+    v.get(key).and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+fn why_html(id: i64, json: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(json) else {
+        return String::new();
+    };
+    let parts: String = v
+        .get("parts")
+        .and_then(Value::as_array)
+        .map(|parts| {
+            parts
+                .iter()
+                .map(|p| {
+                    format!(
+                        "<tr><td>{}</td><td>{:.2}</td><td>×{:.2}</td><td>{:.3}</td></tr>",
+                        escape(p.get("name").and_then(Value::as_str).unwrap_or("?")),
+                        num(p, "value"),
+                        num(p, "weight"),
+                        num(p, "contribution"),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let penalties: String = v
+        .get("penalties")
+        .and_then(Value::as_array)
+        .map(|ps| {
+            ps.iter()
+                .map(|p| {
+                    format!(
+                        "<tr><td colspan=\"3\">{}</td><td>−{:.2}</td></tr>",
+                        escape(p.get("name").and_then(Value::as_str).unwrap_or("?")),
+                        num(p, "value")
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let shifted = v.get("importance_raw").and_then(Value::as_u64).zip(v.get("importance").and_then(Value::as_u64)).filter(|(a, b)| a != b);
+    let boost = num(&v, "boost");
+    let extra: String = [
+        Some(format!("<tr><th colspan=\"3\">base</th><th>{:.3}</th></tr>", num(&v, "base"))),
+        shifted.map(|(raw, adj)| format!("<tr><td colspan=\"3\">importance calibrated by your ratings</td><td>{raw} → {adj}</td></tr>")),
+        Some(penalties),
+        Some(format!(
+            "<tr><td colspan=\"3\">recency ({:.0} h old, half-life {:.0} h)</td><td>×{:.2}</td></tr>",
+            num(&v, "age_hours"),
+            num(&v, "half_life_hours"),
+            num(&v, "recency")
+        )),
+        (boost > 0.0).then(|| format!("<tr><td colspan=\"3\">updated</td><td>+{boost:.2}</td></tr>")),
+        Some(format!("<tr><th colspan=\"3\">total</th><th>{:.3}</th></tr>", num(&v, "total"))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    format!(
+        r#"<button type="button" class="btn btn-small" data-open="why-{id}">why this?</button>
+<dialog id="why-{id}" class="dialog">
+	<h2>why this?</h2>
+	<div class="table-wrap"><table class="data-table">
+		<thead><tr><th>part</th><th>value</th><th>weight</th><th>adds</th></tr></thead>
+		<tbody>{parts}{extra}</tbody>
+	</table></div>
+	<form method="dialog" class="dialog-actions"><button class="btn btn-small">close</button></form>
+</dialog>"#
+    )
+}
+
 fn list_card(card: &Card, now: i64, next: &str, mode: ListMode) -> String {
     let lead = card
         .lead
@@ -161,6 +233,10 @@ fn list_card(card: &Card, now: i64, next: &str, mode: ListMode) -> String {
         };
         action_form(card.id, "read", "mark read", next, behaviour)
     };
+    let why = match (mode, card.why.as_deref()) {
+        (ListMode::Ten, Some(json)) => why_html(card.id, json),
+        _ => String::new(),
+    };
     format!(
         r#"<article class="card" data-cluster="{id}">
 	<div class="card-head">
@@ -169,7 +245,7 @@ fn list_card(card: &Card, now: i64, next: &str, mode: ListMode) -> String {
 	</div>
 	<h2><a href="/story/{id}">{title}</a></h2>
 	{lead}
-	<div class="card-foot"><div class="labels">{chip}{updated}{state}{labels}</div><div class="card-actions">{read}</div></div>
+	<div class="card-foot"><div class="labels">{chip}{updated}{state}{labels}</div><div class="card-actions">{why}{read}</div></div>
 </article>"#,
         id = card.id,
         sources = escape(&card.sources),
@@ -189,6 +265,22 @@ fn cards(items: &[Card], now: i64, next: &str, mode: ListMode) -> String {
     } else {
         items.iter().map(|i| list_card(i, now, next, mode)).collect()
     }
+}
+
+pub fn ten_page(items: &[Card], now: i64) -> String {
+    let body = format!(
+        r#"<section class="page-ten">
+	<h1>the ten</h1>
+	<div class="cards">{cards}</div>
+	<p class="empty more-link"><a href="/latest">everything, newest first</a></p>
+</section>"#,
+        cards = if items.is_empty() {
+            r#"<div class="card"><p class="empty">nothing has been ranked yet</p></div>"#.to_string()
+        } else {
+            cards(items, now, "/", ListMode::Ten)
+        },
+    );
+    layout("the ten", Screen::Ten, &body)
 }
 
 pub fn latest_page(items: &[Card], now: i64, older: Option<&str>, is_first: bool) -> String {
@@ -526,4 +618,200 @@ pub fn message_page(title: &str, lines: &[String]) -> String {
         escape(title)
     );
     layout(title, Screen::Other, &body)
+}
+
+pub struct CategoryView {
+    pub name: String,
+    pub description: String,
+    pub gate: i64,
+}
+
+pub struct PipelineView {
+    pub prefilter_passed: i64,
+    pub prefilter_archived: i64,
+    pub classified: i64,
+    pub classify_invalid: i64,
+}
+
+pub fn ranking_section(categories: &[CategoryView], counts: &PipelineView) -> String {
+    let rows: String = categories
+        .iter()
+        .map(|c| {
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
+                escape(&c.name),
+                c.gate,
+                escape(&c.description)
+            )
+        })
+        .collect();
+    format!(
+        r#"<h2>ranking, last 24 h</h2>
+	<p>pre-filter: {} passed, {} archived · classified: {}, invalid replies: {} · <a href="/settings/labels">labelling</a> · <a href="/settings/learning">learning</a> · <a href="/onboarding">calibrate</a></p>
+	<h2>categories</h2>
+	<div class="table-wrap"><table class="data-table">
+		<thead><tr><th>category</th><th>gate</th><th>interest</th></tr></thead>
+		<tbody>{rows}</tbody>
+	</table></div>"#,
+        counts.prefilter_passed, counts.prefilter_archived, counts.classified, counts.classify_invalid,
+    )
+}
+
+pub struct LabelItem {
+    pub id: i64,
+    pub title: String,
+    pub lead: Option<String>,
+    pub source_name: String,
+    pub category: Option<String>,
+    pub importance: Option<i64>,
+    pub content_type: Option<String>,
+    pub labelled: bool,
+}
+
+fn select(name: &str, options: &[(String, String)], current: Option<&str>) -> String {
+    let opts: String = std::iter::once((String::new(), "—".to_string()))
+        .chain(options.iter().cloned())
+        .map(|(value, label)| {
+            let sel = if current == Some(value.as_str()) { " selected" } else { "" };
+            format!(r#"<option value="{}"{sel}>{}</option>"#, escape(&value), escape(&label))
+        })
+        .collect();
+    format!(r#"<select name="{name}">{opts}</select>"#)
+}
+
+pub fn labels_page(items: &[LabelItem], categories: &[(String, String)], content_types: &[&str]) -> String {
+    let done = items.iter().filter(|i| i.labelled).count();
+    let mut category_options = categories.to_vec();
+    category_options.push(("none".into(), "none of these".into()));
+    let importance: Vec<(String, String)> = (1..=10).map(|n| (n.to_string(), n.to_string())).collect();
+    let types: Vec<(String, String)> = content_types.iter().map(|t| (t.to_string(), t.replace('_', " "))).collect();
+    let rows: String = items
+        .iter()
+        .map(|i| {
+            let class = if i.labelled { "card label-row labelled" } else { "card label-row" };
+            let importance_now = i.importance.map(|n| n.to_string());
+            format!(
+                r#"<article class="{class}">
+	<p class="card-source">{source} · #{id}</p>
+	<h2>{title}</h2>
+	<p class="card-preview clamp-3">{lead}</p>
+	<form class="label-form" method="post" action="/settings/labels/{id}">
+		<label>category {cat}</label>
+		<label>importance {imp}</label>
+		<label>type {typ}</label>
+		<button type="submit" class="btn btn-small">save</button>
+	</form>
+</article>"#,
+                source = escape(&i.source_name),
+                id = i.id,
+                title = escape(&i.title),
+                lead = escape(&snippet(i.lead.as_deref().unwrap_or(""), 300)),
+                cat = select("category", &category_options, i.category.as_deref()),
+                imp = select("importance", &importance, importance_now.as_deref()),
+                typ = select("content_type", &types, i.content_type.as_deref()),
+            )
+        })
+        .collect();
+    let body = format!(
+        r#"<section class="page-settings">
+	<h1>labelling</h1>
+	<p>label each story as you would want the classifier to. importance is world-level, not personal: 10 = war declared on a major power; 8-9 major national or international news; 6-7 notable in its field; 4-5 routine; 1-3 trivia or promotion. each row saves when all three are set.</p>
+	<p class="label-progress"><span id="labelled-count">{done}</span> of {total} labelled · <a href="/settings/labels/eval">evaluate models</a></p>
+	<div class="cards">{rows}</div>
+</section>"#,
+        total = items.len(),
+    );
+    layout("labelling", Screen::Settings, &body)
+}
+
+pub struct EvalView<'a> {
+    pub model: &'a str,
+    pub models: &'a [&'a str],
+    pub report: Option<&'a news_core::classify::EvalReport>,
+    pub floors: &'a [news_core::prefilter::FloorRow],
+    pub misses: &'a [(String, String, String)],
+}
+
+fn pct(n: usize, d: usize) -> String {
+    if d == 0 {
+        "—".into()
+    } else {
+        format!("{:.0}%", 100.0 * n as f64 / d as f64)
+    }
+}
+
+pub fn eval_page(v: &EvalView<'_>) -> String {
+    let links: String = v
+        .models
+        .iter()
+        .map(|m| {
+            format!(
+                r#"<a class="btn btn-small" href="/settings/labels/eval?{}">{}</a> "#,
+                escape(&query_string(&[("model", m)])),
+                escape(m.rsplit('/').next().unwrap_or(m))
+            )
+        })
+        .collect();
+    let report = v
+        .report
+        .map(|r| {
+            let valid = r.total - r.invalid;
+            format!(
+                r#"<h2>{model}</h2>
+	<div class="table-wrap"><table class="data-table"><tbody>
+		<tr><td>labelled articles</td><td>{total}</td></tr>
+		<tr><td>invalid replies</td><td>{invalid} ({invalid_pct})</td></tr>
+		<tr><td>category correct</td><td>{cat} ({cat_pct})</td></tr>
+		<tr><td>content type correct</td><td>{ct} ({ct_pct})</td></tr>
+		<tr><td>importance within ±1</td><td>{w1} ({w1_pct})</td></tr>
+		<tr><td>importance mean error</td><td>{mae:.2}</td></tr>
+	</tbody></table></div>"#,
+                model = escape(v.model),
+                total = r.total,
+                invalid = r.invalid,
+                invalid_pct = pct(r.invalid, r.total),
+                cat = r.category_correct,
+                cat_pct = pct(r.category_correct, valid),
+                ct = r.content_type_correct,
+                ct_pct = pct(r.content_type_correct, valid),
+                w1 = r.importance_within_one,
+                w1_pct = pct(r.importance_within_one, valid),
+                mae = r.importance_mean_abs_error,
+            )
+        })
+        .unwrap_or_else(|| r#"<p class="empty">pick a model to run it on your labelled articles (about 20 calls)</p>"#.to_string());
+    let floor_rows: String = v
+        .floors
+        .iter()
+        .map(|f| {
+            format!(
+                "<tr><td>{:.3}</td><td>{} of {} ({})</td><td>{} of {} ({})</td></tr>",
+                f.floor,
+                f.relevant_kept,
+                f.relevant_total,
+                pct(f.relevant_kept, f.relevant_total),
+                f.archived,
+                f.total,
+                pct(f.archived, f.total)
+            )
+        })
+        .collect();
+    let misses: String = v
+        .misses
+        .iter()
+        .map(|(title, truth, got)| format!("<tr><td>{}</td><td>{}</td><td>{}</td></tr>", escape(title), escape(truth), escape(got)))
+        .collect();
+    let body = format!(
+        r#"<section class="page-settings">
+	<h1>evaluate</h1>
+	<p>{links}</p>
+	{report}
+	<h2>disagreements</h2>
+	<div class="table-wrap"><table class="data-table"><thead><tr><th>story</th><th>yours</th><th>model</th></tr></thead><tbody>{misses}</tbody></table></div>
+	<h2>pre-filter floor</h2>
+	<p>relevant = you gave it a category. archived = skipped by the classifier.</p>
+	<div class="table-wrap"><table class="data-table"><thead><tr><th>floor</th><th>relevant kept</th><th>archived</th></tr></thead><tbody>{floor_rows}</tbody></table></div>
+</section>"#
+    );
+    layout("evaluate", Screen::Settings, &body)
 }

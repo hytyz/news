@@ -161,6 +161,40 @@ pub fn summarize(labels: &[ArticleLabel]) -> Option<ClusterLabel> {
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Truth {
+    pub category: Option<String>,
+    pub importance: u8,
+    pub content_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvalReport {
+    pub total: usize,
+    pub invalid: usize,
+    pub category_correct: usize,
+    pub content_type_correct: usize,
+    pub importance_mean_abs_error: f64,
+    pub importance_within_one: usize,
+}
+
+pub fn evaluate(pairs: &[(Truth, Option<Label>)]) -> EvalReport {
+    let valid: Vec<(&Truth, &Label)> = pairs.iter().filter_map(|(t, l)| l.as_ref().map(|l| (t, l))).collect();
+    let errors: Vec<u8> = valid.iter().map(|(t, l)| t.importance.abs_diff(l.importance)).collect();
+    EvalReport {
+        total: pairs.len(),
+        invalid: pairs.len() - valid.len(),
+        category_correct: valid.iter().filter(|(t, l)| t.category == l.category).count(),
+        content_type_correct: valid.iter().filter(|(t, l)| t.content_type == l.content_type).count(),
+        importance_mean_abs_error: if errors.is_empty() {
+            0.0
+        } else {
+            errors.iter().map(|e| f64::from(*e)).sum::<f64>() / errors.len() as f64
+        },
+        importance_within_one: errors.iter().filter(|e| **e <= 1).count(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +268,28 @@ mod tests {
         assert_eq!(parse("{\"items\": 5}", 1, &CATS), vec![None]);
         assert_eq!(parse("{broken", 1, &CATS), vec![None]);
         assert!(parse("{}", 0, &CATS).is_empty());
+    }
+
+    #[test]
+    fn evaluate_table() {
+        let t = |c: Option<&str>, i, ct: &str| Truth { category: c.map(String::from), importance: i, content_type: ct.into() };
+        let l = |c: Option<&str>, i, ct: &str| Label {
+            category: c.map(String::from),
+            subtopic: String::new(),
+            importance: i,
+            content_type: ct.into(),
+            is_breaking: false,
+        };
+        let pairs = vec![
+            (t(Some("math"), 7, "report"), Some(l(Some("math"), 7, "report"))),
+            (t(Some("math"), 7, "report"), Some(l(Some("games"), 4, "analysis"))),
+            (t(None, 3, "feature"), Some(l(None, 4, "feature"))),
+            (t(Some("f1"), 5, "report"), None),
+        ];
+        let r = evaluate(&pairs);
+        assert_eq!((r.total, r.invalid, r.category_correct, r.content_type_correct, r.importance_within_one), (4, 1, 2, 2, 2));
+        assert!((r.importance_mean_abs_error - 4.0 / 3.0).abs() < 1e-9);
+        assert_eq!(evaluate(&[]).importance_mean_abs_error, 0.0);
     }
 
     fn al(category: Option<&str>, importance: u8, content_type: &str, is_lead: bool) -> ArticleLabel {

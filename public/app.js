@@ -17,6 +17,63 @@
 		});
 	}
 
+	document.addEventListener('submit', function (e) {
+		var form = e.target;
+		var mode = form.getAttribute('data-card');
+		if (mode !== 'remove' && mode !== 'replace') return;
+		e.preventDefault();
+		var card = form.closest('.card');
+		fetch(form.action, {
+			method: 'POST',
+			body: new FormData(form),
+			headers: { 'X-Requested-With': 'fetch', 'X-Card': mode }
+		})
+			.then(function (r) {
+				if (!r.ok) throw new Error(r.status);
+				return r.status === 204 ? '' : r.text();
+			})
+			.then(function (html) {
+				if (!card) return;
+				if (html && html.trim()) {
+					card.insertAdjacentHTML('afterend', html);
+				}
+				card.remove();
+			})
+			.catch(function () {
+				form.submit();
+			});
+	});
+
+	document.addEventListener('click', function (e) {
+		var closer = e.target.closest('[data-close]');
+		if (!closer) return;
+		var dialog = closer.closest('dialog');
+		if (dialog) dialog.close();
+	});
+
+	document.addEventListener('click', function (e) {
+		var opener = e.target.closest('[data-open]');
+		if (!opener) return;
+		var dialog = document.getElementById(opener.getAttribute('data-open'));
+		if (dialog && dialog.showModal) dialog.showModal();
+	});
+
+	document.addEventListener('change', function (e) {
+		var form = e.target.closest('form.label-form');
+		if (!form) return;
+		var data = new FormData(form);
+		if (!data.get('category') || !data.get('importance') || !data.get('content_type')) return;
+		var row = form.closest('.label-row');
+		fetch(form.action, { method: 'POST', body: data, headers: { 'X-Requested-With': 'fetch' } }).then(function (r) {
+			if (!r.ok || !row) return;
+			var counter = document.getElementById('labelled-count');
+			if (!row.classList.contains('labelled') && counter) {
+				counter.textContent = String(Number(counter.textContent) + 1);
+			}
+			row.classList.add('labelled');
+		});
+	});
+
 	document.addEventListener('click', function (e) {
 		var btn = e.target.closest('[data-copy]');
 		if (!btn || !navigator.clipboard) return;

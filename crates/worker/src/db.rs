@@ -962,3 +962,512 @@ pub async fn cluster_sample(db: &D1Database, cluster_id: i64) -> Result<Option<(
         .await?;
     Ok(row.map(|r| (r.title, r.lead.unwrap_or_default())))
 }
+
+#[derive(Deserialize)]
+pub struct CategoryRow {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub gate: i64,
+}
+
+pub async fn categories(db: &D1Database) -> Result<Vec<CategoryRow>> {
+    db.prepare("SELECT slug, name, description, gate FROM categories ORDER BY position")
+        .all()
+        .await?
+        .results()
+}
+
+pub async fn missing_profiles(db: &D1Database) -> Result<Vec<CategoryRow>> {
+    db.prepare(
+        "SELECT slug, name, description, gate FROM categories c
+         WHERE NOT EXISTS (SELECT 1 FROM profiles p WHERE p.category = c.slug AND p.kind = 'liked')
+         ORDER BY position",
+    )
+    .all()
+    .await?
+    .results()
+}
+
+pub async fn save_profiles(db: &D1Database, rows: &[(String, Vec<u8>)], now: i64) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let stmts = rows
+        .iter()
+        .map(|(slug, v)| {
+            db.prepare(
+                "INSERT INTO profiles (category, kind, vector, ratings, updated_at) VALUES (?1, 'liked', ?2, 0, ?3)
+                 ON CONFLICT (category, kind) DO UPDATE SET vector = excluded.vector, updated_at = excluded.updated_at",
+            )
+            .bind(&[text(slug), blob(v), int(now)])
+        })
+        .collect::<Result<Vec<_>>>()?;
+    db.batch(stmts).await.map(|_| ())
+}
+
+pub struct Profile {
+    pub category: String,
+    pub kind: String,
+    pub vector: Vec<u8>,
+}
+
+fn row_array(row: &JsValue) -> Option<&worker::js_sys::Array> {
+    worker::wasm_bindgen::JsCast::dyn_ref(row)
+}
+
+pub async fn profiles(db: &D1Database) -> Result<Vec<Profile>> {
+    let rows = db.prepare("SELECT category, kind, vector FROM profiles").raw_js_value().await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let row = row_array(row)?;
+            Some(Profile {
+                category: row.get(0).as_string()?,
+                kind: row.get(1).as_string()?,
+                vector: bytes_of(&row.get(2))?,
+            })
+        })
+        .collect())
+}
+
+pub struct PrefilterRow {
+    pub id: i64,
+    pub always_classify: bool,
+    pub embedding: Vec<u8>,
+}
+
+pub async fn prefilter_queue(db: &D1Database, limit: i64) -> Result<Vec<PrefilterRow>> {
+    let rows = db
+        .prepare(
+            "SELECT a.id, s.always_classify, a.embedding FROM articles a JOIN sources s ON s.id = a.source_id
+             WHERE a.embedding IS NOT NULL AND a.prefilter_pass IS NULL
+             ORDER BY a.id LIMIT ?1",
+        )
+        .bind(&[int(limit)])?
+        .raw_js_value()
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let row = row_array(row)?;
+            Some(PrefilterRow {
+                id: row.get(0).as_f64()? as i64,
+                always_classify: row.get(1).as_f64()? != 0.0,
+                embedding: bytes_of(&row.get(2))?,
+            })
+        })
+        .collect())
+}
+
+pub async fn save_prefilter(db: &D1Database, rows: &[(i64, bool, Option<f32>)]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let stmts = rows
+        .iter()
+        .map(|(id, pass, sim)| {
+            let sim = sim.map_or(JsValue::NULL, |s| JsValue::from_f64(f64::from(s)));
+            if *pass {
+                db.prepare("UPDATE articles SET prefilter_pass = 1, prefilter_sim = ?2 WHERE id = ?1")
+                    .bind(&[int(*id), sim])
+            } else {
+                db.prepare("UPDATE articles SET prefilter_pass = 0, prefilter_sim = ?2, embedding = NULL WHERE id = ?1")
+                    .bind(&[int(*id), sim])
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    db.batch(stmts).await.map(|_| ())
+}
+
+#[derive(Deserialize)]
+pub struct ClassifyRow {
+    pub id: i64,
+    pub cluster_id: Option<i64>,
+    pub title: String,
+    pub lead: Option<String>,
+}
+
+pub async fn classify_queue(db: &D1Database, limit: i64) -> Result<Vec<ClassifyRow>> {
+    db.prepare(
+        "SELECT id, cluster_id, title, substr(content_text, 1, 1200) AS lead FROM articles
+         WHERE prefilter_pass = 1 AND classified_at IS NULL
+         ORDER BY published_at DESC, id DESC LIMIT ?1",
+    )
+    .bind(&[int(limit)])?
+    .all()
+    .await?
+    .results()
+}
+
+pub struct Classified<'a> {
+    pub id: i64,
+    pub label: Option<&'a news_core::classify::Label>,
+    pub now: i64,
+}
+
+pub async fn save_classified(db: &D1Database, rows: &[Classified<'_>]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let stmts = rows
+        .iter()
+        .map(|r| match r.label {
+            Some(l) => db
+                .prepare(
+                    "UPDATE articles SET category = ?2, subtopic = ?3, importance = ?4, content_type = ?5,
+                            is_breaking = ?6, classified_at = ?7, classify_error = NULL
+                     WHERE id = ?1",
+                )
+                .bind(&[
+                    int(r.id),
+                    opt_text(l.category.as_deref()),
+                    text(&l.subtopic),
+                    int(i64::from(l.importance)),
+                    text(&l.content_type),
+                    int(i64::from(l.is_breaking)),
+                    int(r.now),
+                ]),
+            None => db
+                .prepare("UPDATE articles SET classified_at = ?2, classify_error = 'invalid reply' WHERE id = ?1")
+                .bind(&[int(r.id), int(r.now)]),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    db.batch(stmts).await.map(|_| ())
+}
+
+#[derive(Deserialize)]
+pub struct LabelRow {
+    pub id: i64,
+    pub category: Option<String>,
+    pub subtopic: Option<String>,
+    pub importance: Option<i64>,
+    pub content_type: Option<String>,
+    pub primary_source: i64,
+    pub content_origin: String,
+    pub fetch_note: Option<String>,
+    pub chars: i64,
+}
+
+pub async fn cluster_labels(db: &D1Database, cluster_id: i64) -> Result<Vec<LabelRow>> {
+    db.prepare(
+        "SELECT a.id, a.category, a.subtopic, a.importance, a.content_type, s.primary_source,
+                a.content_origin, a.fetch_note, COALESCE(length(a.content_text), 0) AS chars
+         FROM articles a JOIN sources s ON s.id = a.source_id
+         WHERE a.cluster_id = ?1 AND a.classified_at IS NOT NULL AND a.classify_error IS NULL",
+    )
+    .bind(&[int(cluster_id)])?
+    .all()
+    .await?
+    .results()
+}
+
+pub async fn save_cluster_label(db: &D1Database, cluster_id: i64, l: &news_core::classify::ClusterLabel) -> Result<()> {
+    let types = serde_json::to_string(&l.content_types).unwrap_or_else(|_| "[]".into());
+    db.prepare("UPDATE clusters SET category = ?2, subtopic = ?3, importance = ?4, content_types = ?5 WHERE id = ?1")
+        .bind(&[
+            int(cluster_id),
+            opt_text(l.category.as_deref()),
+            text(&l.subtopic),
+            int(i64::from(l.importance)),
+            text(&types),
+        ])?
+        .run()
+        .await
+        .map(|_| ())
+}
+
+pub struct ScoreRow {
+    pub id: i64,
+    pub latest_version: Option<i64>,
+    pub seen_version: Option<i64>,
+    pub category: String,
+    pub importance: i64,
+    pub content_types: Option<String>,
+    pub source_count: i64,
+    pub has_primary: bool,
+    pub latest_at: i64,
+    pub all_blocked: bool,
+    pub all_authors_blocked: bool,
+    pub centroid: Option<Vec<u8>>,
+    pub subtopic: Option<String>,
+    pub source_ids: Vec<i64>,
+    pub author_ids: Vec<i64>,
+    pub favourite_author: bool,
+}
+
+pub async fn score_candidates(db: &D1Database, since: i64) -> Result<Vec<ScoreRow>> {
+    let rows = db
+        .prepare(
+            "SELECT c.id, c.category, c.importance, c.content_types, COUNT(DISTINCT a.source_id),
+                    MAX(s.primary_source), MAX(a.published_at),
+                    MIN(a.fetch_status IN ('blocked', 'paywalled')),
+                    MIN(COALESCE(au.status = 'blocked', 0)),
+                    c.centroid,
+                    (SELECT MAX(y.version) FROM syntheses y WHERE y.cluster_id = c.id AND y.status = 'ok'),
+                    MAX(r.last_seen_version),
+                    c.subtopic,
+                    json_group_array(DISTINCT a.source_id),
+                    json_group_array(DISTINCT a.author_id) FILTER (WHERE a.author_id IS NOT NULL AND COALESCE(au.status, '') != 'blocked'),
+                    MAX(COALESCE(au.status = 'favourite', 0))
+             FROM clusters c
+             JOIN articles a ON a.cluster_id = c.id
+             JOIN sources s ON s.id = a.source_id
+             LEFT JOIN authors au ON au.id = a.author_id
+             LEFT JOIN reading r ON r.cluster_id = c.id
+             WHERE c.category IS NOT NULL AND c.status NOT IN ('read', 'dismissed') AND c.updated_at >= ?1
+             GROUP BY c.id",
+        )
+        .bind(&[int(since)])?
+        .raw_js_value()
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let row = row_array(row)?;
+            let num = |i: u32| row.get(i).as_f64();
+            Some(ScoreRow {
+                id: num(0)? as i64,
+                category: row.get(1).as_string()?,
+                importance: num(2)? as i64,
+                content_types: row.get(3).as_string(),
+                source_count: num(4)? as i64,
+                has_primary: num(5)? != 0.0,
+                latest_at: num(6)? as i64,
+                all_blocked: num(7)? != 0.0,
+                all_authors_blocked: num(8)? != 0.0,
+                centroid: bytes_of(&row.get(9)),
+                latest_version: num(10).map(|v| v as i64),
+                seen_version: num(11).map(|v| v as i64),
+                subtopic: row.get(12).as_string(),
+                source_ids: id_list(row.get(13).as_string()),
+                author_ids: id_list(row.get(14).as_string()),
+                favourite_author: num(15).is_some_and(|v| v != 0.0),
+            })
+        })
+        .collect())
+}
+
+fn id_list(json: Option<String>) -> Vec<i64> {
+    json.and_then(|j| serde_json::from_str::<Vec<Option<i64>>>(&j).ok()).unwrap_or_default().into_iter().flatten().collect()
+}
+
+pub struct Scored {
+    pub id: i64,
+    pub score: f64,
+    pub importance: i64,
+    pub json: String,
+}
+
+pub async fn save_scores(db: &D1Database, rows: &[Scored], now: i64) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let stmts = rows
+        .iter()
+        .map(|r| {
+            db.prepare("UPDATE clusters SET score = ?2, score_json = ?3, scored_at = ?4, importance_adj = ?5 WHERE id = ?1")
+                .bind(&[int(r.id), JsValue::from_f64(r.score), text(&r.json), int(now), int(r.importance)])
+        })
+        .collect::<Result<Vec<_>>>()?;
+    db.batch(stmts).await.map(|_| ())
+}
+
+#[derive(Deserialize)]
+pub struct SlotCandidateRow {
+    pub id: i64,
+    pub category: Option<String>,
+    pub importance: Option<i64>,
+    pub gate: Option<i64>,
+    pub score: Option<f64>,
+    pub available: i64,
+}
+
+pub async fn slot_candidates(db: &D1Database, since: i64) -> Result<Vec<SlotCandidateRow>> {
+    db.prepare(
+        "SELECT c.id, c.category, COALESCE(c.importance_adj, c.importance) AS importance, g.gate, c.score,
+                c.status NOT IN ('read', 'dismissed') AS available
+         FROM clusters c LEFT JOIN categories g ON g.slug = c.category
+         WHERE c.score IS NOT NULL AND (c.scored_at >= ?1 OR c.id IN (SELECT cluster_id FROM slots))",
+    )
+    .bind(&[int(since)])?
+    .all()
+    .await?
+    .results()
+}
+
+#[derive(Deserialize)]
+pub struct SlotRow {
+    pub slot_no: i64,
+    pub cluster_id: i64,
+}
+
+pub async fn current_slots(db: &D1Database) -> Result<Vec<SlotRow>> {
+    db.prepare("SELECT slot_no, cluster_id FROM slots WHERE lane = 'main' ORDER BY slot_no")
+        .all()
+        .await?
+        .results()
+}
+
+pub async fn save_slots(db: &D1Database, placed: &[(i64, i64)], now: i64) -> Result<()> {
+    let ids: Vec<i64> = placed.iter().map(|(_, c)| *c).collect();
+    let ids = serde_json::to_string(&ids).map_err(|e| Error::RustError(e.to_string()))?;
+    let pairs = serde_json::to_string(placed).map_err(|e| Error::RustError(e.to_string()))?;
+    let mut stmts = vec![
+        db.prepare(
+            "UPDATE clusters SET status = 'candidate'
+             WHERE status = 'on_page' AND id NOT IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(&[text(&ids)])?,
+        db.prepare(
+            "UPDATE clusters SET status = 'on_page'
+             WHERE status = 'candidate' AND id IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(&[text(&ids)])?,
+        db.prepare(
+            "DELETE FROM slots WHERE lane = 'main'
+               AND NOT EXISTS (SELECT 1 FROM json_each(?1) j
+                               WHERE json_extract(j.value, '$[0]') = slots.slot_no
+                                 AND json_extract(j.value, '$[1]') = slots.cluster_id)",
+        )
+        .bind(&[text(&pairs)])?,
+    ];
+    for (slot_no, cluster_id) in placed {
+        stmts.push(
+            db.prepare(
+                "INSERT INTO slots (lane, slot_no, cluster_id, placed_at, score_json)
+                 SELECT 'main', ?1, ?2, ?3, COALESCE(score_json, '{}') FROM clusters WHERE id = ?2
+                 ON CONFLICT (lane, slot_no) DO UPDATE SET score_json = excluded.score_json",
+            )
+            .bind(&[int(*slot_no), int(*cluster_id), int(now)])?,
+        );
+    }
+    db.batch(stmts).await.map(|_| ())
+}
+
+pub async fn cards_by_id(db: &D1Database, ids: &[i64]) -> Result<Vec<CardRow>> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let ids = serde_json::to_string(ids).map_err(|e| Error::RustError(e.to_string()))?;
+    db.prepare(concat!(
+        card_columns!(),
+        "
+         WHERE c.id IN (SELECT value FROM json_each(?1))
+         GROUP BY c.id"
+    ))
+    .bind(&[text(&ids)])?
+    .all()
+    .await?
+    .results()
+}
+
+#[derive(Deserialize)]
+pub struct SlotView {
+    pub cluster_id: i64,
+    pub score_json: String,
+}
+
+pub async fn slot_views(db: &D1Database) -> Result<Vec<SlotView>> {
+    db.prepare("SELECT cluster_id, score_json FROM slots WHERE lane = 'main' ORDER BY slot_no")
+        .all()
+        .await?
+        .results()
+}
+
+#[derive(Deserialize)]
+pub struct LabelSample {
+    pub id: i64,
+    pub title: String,
+    pub lead: Option<String>,
+    pub source_name: String,
+    pub category: Option<String>,
+    pub importance: Option<i64>,
+    pub content_type: Option<String>,
+    pub labelled: i64,
+}
+
+pub async fn label_sample(db: &D1Database, size: i64, per_source: i64) -> Result<Vec<LabelSample>> {
+    db.prepare(
+        "WITH ranked AS (
+             SELECT a.id, a.title, substr(a.content_text, 1, 300) AS lead, s.name AS source_name,
+                    l.category, l.importance, l.content_type, l.article_id IS NOT NULL AS labelled,
+                    ROW_NUMBER() OVER (PARTITION BY a.source_id ORDER BY (a.id * 7919) % 1009, a.id) AS rn
+             FROM articles a
+             JOIN sources s ON s.id = a.source_id
+             LEFT JOIN labels l ON l.article_id = a.id
+             WHERE a.embedded_at IS NOT NULL)
+         SELECT id, title, lead, source_name, category, importance, content_type, labelled
+         FROM ranked WHERE labelled = 1 OR rn <= ?2
+         ORDER BY labelled DESC, (id * 7919) % 1009, id
+         LIMIT ?1",
+    )
+    .bind(&[int(size), int(per_source)])?
+    .all()
+    .await?
+    .results()
+}
+
+pub struct NewLabel<'a> {
+    pub article_id: i64,
+    pub category: Option<&'a str>,
+    pub importance: Option<i64>,
+    pub content_type: Option<&'a str>,
+    pub now: i64,
+}
+
+pub async fn save_label(db: &D1Database, l: &NewLabel<'_>) -> Result<()> {
+    db.prepare(
+        "INSERT INTO labels (article_id, category, importance, content_type, labelled_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (article_id) DO UPDATE SET category = excluded.category, importance = excluded.importance,
+             content_type = excluded.content_type, labelled_at = excluded.labelled_at",
+    )
+    .bind(&[int(l.article_id), opt_text(l.category), opt_int(l.importance), opt_text(l.content_type), int(l.now)])?
+    .run()
+    .await
+    .map(|_| ())
+}
+
+#[derive(Deserialize)]
+pub struct Labelled {
+    pub title: String,
+    pub lead: Option<String>,
+    pub category: String,
+    pub importance: i64,
+    pub content_type: String,
+    pub prefilter_sim: Option<f64>,
+}
+
+pub async fn labelled(db: &D1Database) -> Result<Vec<Labelled>> {
+    db.prepare(
+        "SELECT a.title, substr(a.content_text, 1, 1200) AS lead, l.category, l.importance, l.content_type,
+                a.prefilter_sim
+         FROM labels l JOIN articles a ON a.id = l.article_id
+         WHERE l.category IS NOT NULL AND l.importance IS NOT NULL AND l.content_type IS NOT NULL
+         ORDER BY a.id",
+    )
+    .all()
+    .await?
+    .results()
+}
+
+#[derive(Deserialize)]
+pub struct PipelineCounts {
+    pub prefilter_passed: i64,
+    pub prefilter_archived: i64,
+    pub classified: i64,
+    pub classify_invalid: i64,
+}
+
+pub async fn pipeline_counts(db: &D1Database, since: i64) -> Result<Option<PipelineCounts>> {
+    db.prepare(
+        "SELECT COALESCE(SUM(prefilter_pass = 1), 0) AS prefilter_passed,
+                COALESCE(SUM(prefilter_pass = 0), 0) AS prefilter_archived,
+                COALESCE(SUM(classified_at IS NOT NULL AND classify_error IS NULL), 0) AS classified,
+                COALESCE(SUM(classify_error IS NOT NULL), 0) AS classify_invalid
+         FROM articles WHERE fetched_at >= ?1",
+    )
+    .bind(&[int(since)])?
+    .first(None)
+    .await
+}

@@ -300,6 +300,27 @@ nav a.active {
 	font-weight: 700;
 }
 
+.dialog {
+	border: none;
+	padding: 1rem;
+	max-width: min(90vw, 28rem);
+	background: var(--bg);
+	color: var(--text);
+}
+.dialog[open] {
+	display: flex;
+	flex-direction: column;
+	gap: 0.75rem;
+}
+.dialog::backdrop {
+	background: rgba(0, 0, 0, 0.7);
+}
+.dialog-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 0.5rem;
+}
+
 .card h2 a {
 	text-decoration: none;
 }
@@ -497,11 +518,60 @@ details.source summary:hover {
 details.source[open] .labels {
 	margin: 0.6rem 0;
 }
+.card-actions {
+	display: flex;
+	gap: 0.4rem;
+	flex: none;
+}
+.card-actions form {
+	margin: 0;
+}
+.more-link {
+	margin-top: 1.5rem;
+	text-align: center;
+}
+.dialog h2 {
+	font-size: 1rem;
+	margin: 0;
+}
+.dialog .data-table td:not(:first-child),
+.dialog .data-table th:not(:first-child) {
+	text-align: right;
+	white-space: nowrap;
+}
 .clamp-3 {
 	display: -webkit-box;
 	-webkit-line-clamp: 3;
 	-webkit-box-orient: vertical;
 	overflow: hidden;
+}
+.label-form {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	align-items: flex-end;
+	margin-top: 0.6rem;
+}
+.label-form label {
+	display: flex;
+	flex-direction: column;
+	gap: 0.2rem;
+	font-size: 0.8rem;
+	color: var(--text-muted);
+}
+.label-form select {
+	padding: 0.35rem 0.4rem;
+	font-size: 0.95rem;
+	border: 2px solid var(--border);
+	background: var(--bg);
+	color: var(--text);
+	max-width: 14rem;
+}
+.label-row.labelled {
+	border-color: var(--accent);
+}
+.label-progress {
+	font-weight: 700;
 }
 .push-controls[hidden],
 [data-push][hidden] {
