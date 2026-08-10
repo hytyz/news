@@ -524,6 +524,8 @@ pub async fn apply_retention(db: &D1Database, stories_before: i64, fetch_log_bef
             ") OR (cluster_id IS NULL AND published_at < ?1)"
         ))
         .bind(&[int(stories_before)])?,
+        db.prepare(concat!("DELETE FROM slots WHERE cluster_id IN (", expired_clusters!(), ")"))
+            .bind(&[int(stories_before)])?,
         db.prepare(concat!("DELETE FROM reading WHERE cluster_id IN (", expired_clusters!(), ")"))
             .bind(&[int(stories_before)])?,
         db.prepare(concat!("DELETE FROM clusters WHERE id IN (", expired_clusters!(), ")"))
