@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use news_core::classify::{parse, summarize, system_prompt, user_prompt, ArticleLabel, Label};
 use news_core::cluster::{lead_article, LeadCandidate};
-use news_core::embed::{decode, decode_i8, dot, encode, encode_i8, normalize};
+use news_core::embed::{decode, decode_i8, dot, encode_i8, normalize};
 use news_core::extract::has_full_text;
 use news_core::prefilter::{best_profile, passes};
 use news_core::scoring::{is_long_form, score, HalfLives, Inputs, Params, Weights};
