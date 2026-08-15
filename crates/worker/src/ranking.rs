@@ -143,12 +143,6 @@ pub async fn summarize_clusters(db: &D1Database, cluster_ids: &[i64]) -> Result<
     Ok(())
 }
 
-// ordering used by the first ranking prototype: importance first, then the newest
-#[allow(dead_code)]
-fn rough_order(rows: &mut [db::ScoreRow]) {
-    rows.sort_by(|a, b| b.importance.cmp(&a.importance).then(b.latest_at.cmp(&a.latest_at)));
-}
-
 async fn score_params(db: &D1Database) -> Result<(Weights, Params)> {
     let weights: Weights = db::setting(db, "score_weights").await?;
     let params = Params {
