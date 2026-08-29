@@ -728,6 +728,7 @@ pub struct EvalView<'a> {
     pub model: &'a str,
     pub models: &'a [&'a str],
     pub report: Option<&'a news_core::classify::EvalReport>,
+    pub call_errors: &'a [String],
     pub floors: &'a [news_core::prefilter::FloorRow],
     pub misses: &'a [(String, String, String)],
 }
@@ -780,6 +781,17 @@ pub fn eval_page(v: &EvalView<'_>) -> String {
             )
         })
         .unwrap_or_else(|| r#"<p class="empty">pick a model to run it on your labelled articles (about 20 calls)</p>"#.to_string());
+    let errors = v
+        .call_errors
+        .first()
+        .map(|first| {
+            format!(
+                r#"<div class="notice"><p>{} of the model calls failed. first error: {}</p></div>"#,
+                v.call_errors.len(),
+                escape(first)
+            )
+        })
+        .unwrap_or_default();
     let floor_rows: String = v
         .floors
         .iter()
@@ -805,6 +817,7 @@ pub fn eval_page(v: &EvalView<'_>) -> String {
         r#"<section class="page-settings">
 	<h1>evaluate</h1>
 	<p>{links}</p>
+	{errors}
 	{report}
 	<h2>disagreements</h2>
 	<div class="table-wrap"><table class="data-table"><thead><tr><th>story</th><th>yours</th><th>model</th></tr></thead><tbody>{misses}</tbody></table></div>

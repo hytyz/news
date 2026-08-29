@@ -141,6 +141,7 @@ pub async fn eval(req: Request, env: &Env) -> Result<Response> {
 
     let mut report = None;
     let mut misses: Vec<(String, String, String)> = Vec::new();
+    let mut call_errors: Vec<String> = Vec::new();
     if let Some(model) = model.as_deref() {
         let cats = db::categories(&db).await?;
         let pairs: Vec<(&str, &str)> = cats.iter().map(|c| (c.slug.as_str(), c.description.as_str())).collect();
@@ -154,7 +155,11 @@ pub async fn eval(req: Request, env: &Env) -> Result<Response> {
             let max_tokens = 90 * chunk.len() as u32 + 40;
             let labels = match ai.chat("eval", model, &system, &user_prompt(&articles), max_tokens).await {
                 Ok(reply) => parse(&reply, chunk.len(), &slugs),
-                Err(_) => vec![None; chunk.len()],
+                Err(e) => {
+                    worker::console_error!("eval: {model} call failed: {e}");
+                    call_errors.push(e.to_string());
+                    vec![None; chunk.len()]
+                }
             };
             predicted.extend(labels);
         }
@@ -190,6 +195,7 @@ pub async fn eval(req: Request, env: &Env) -> Result<Response> {
         model: model.as_deref().unwrap_or(""),
         models: &model_refs,
         report: report.as_ref(),
+        call_errors: &call_errors,
         floors: &table,
         misses: &misses,
     }))
