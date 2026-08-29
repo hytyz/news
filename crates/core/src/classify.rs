@@ -34,6 +34,8 @@ pub fn system_prompt(categories: &[(&str, &str)]) -> String {
         "You label news articles. Reply with JSON only, no prose: {{\"items\": [{{\"n\": <article number>, \"category\": <slug>, \"subtopic\": <2-5 words>, \"importance\": <1-10>, \"content_type\": <type>, \"is_breaking\": <true|false>}}]}} with one item per article.\n\n\
 Categories (use the slug; use \"{NO_CATEGORY}\" if none fits):\n{list}\n\
 Importance is world-level, not personal: 10 = war declared on a major power, nuclear incident, head-of-state death; 8-9 = major national or international development; 6-7 = clearly notable within its field; 4-5 = routine news; 1-3 = trivia, promotions, minor updates.\n\n\
+Off-topic, always category \"{NO_CATEGORY}\" with importance 1-2: sponsored posts, crowdfunding campaigns, deals and discounts, job ads, career advice, webinars, tutorials, how-to guides and textbook-style explainers.\n\n\
+Routine security notices (vendor advisories, vulnerability catalog additions, patch round-ups) are importance 3-4 unless the flaw is being actively exploited at scale or affects widely used consumer or infrastructure systems.\n\n\
 content_type is one of: report (straight news), analysis (explains or interprets), opinion (argues a view), primary (official statement, filing, advisory, release notes from the source itself), press_release (promotional company announcement), preprint (unreviewed research paper), feature (long-form story, profile, review), datamined (leaked or datamined content not officially announced)."
     )
 }
@@ -207,6 +209,8 @@ mod tests {
         assert!(sys.contains("- games: Path of Exile\n"));
         assert!(sys.contains("\"none\""));
         assert!(sys.contains("datamined"));
+        assert!(sys.contains("sponsored posts, crowdfunding campaigns"));
+        assert!(sys.contains("Routine security notices"));
         let user = user_prompt(&[("Title A", "body  text"), ("Title B", &"x".repeat(2000))]);
         assert!(user.contains("Article 1:\nTitle: Title A\nText: body text\n"));
         assert!(user.contains("Article 2:"));
