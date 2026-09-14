@@ -15,6 +15,7 @@ pub mod schedule;
 pub mod scoring;
 pub mod search;
 pub mod slots;
+pub mod synth;
 pub mod timefmt;
 pub mod url;
 pub mod wayback;
