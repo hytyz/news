@@ -2,9 +2,11 @@ mod ai;
 mod clustering;
 mod db;
 mod enrich;
+mod gemini;
 mod img;
 mod ingest;
 mod ranking;
+mod synthesize;
 mod net;
 mod pages;
 mod ui;
@@ -114,6 +116,27 @@ async fn story(_req: Request, id: &str, env: &Env) -> Result<Response> {
     let Some((lead, others)) = views::split_lead(&articles) else {
         return not_found();
     };
+    let latest = db::latest_synthesis(&db, id).await?;
+    let ok = db::latest_ok_synthesis(&db, id).await?;
+    let seen = db::last_seen_version(&db, id).await?;
+    let stored = ok.as_ref().and_then(synthesize::stored);
+    let highlight: Vec<String> = match &ok {
+        Some(row) if news_core::synth::is_updated(seen, Some(row.version)) => {
+            row.new_segment_ids.as_deref().and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
+    let shown = stored.as_ref().map(|st| &st.synthesis);
+    let combined = match (&stored, shown, latest.as_ref().map(|l| l.status.as_str())) {
+        (Some(st), Some(synthesis), _) => ui::Combined::Text {
+            headline: &synthesis.headline,
+            segments: &synthesis.segments,
+            sources: &st.sources,
+            highlight: &highlight,
+        },
+        (None, _, Some("fallback")) => ui::Combined::Fallback,
+        _ => ui::Combined::None,
+    };
     let now = ingest::now();
     let due: Vec<RecheckJob> = articles
         .iter()
@@ -125,7 +148,12 @@ async fn story(_req: Request, id: &str, env: &Env) -> Result<Response> {
             console_error!("story: cluster_id={id} recheck enqueue failed: {e}");
         }
     }
-    let page = ui::story_page(id, lead, &others, now);
+    let page = ui::story_page(id, lead, &others, &combined, now);
+    if let Some(row) = &ok {
+        if let Err(e) = db::mark_seen(&db, id, row.version, now).await {
+            console_error!("story: cluster_id={id} mark seen failed: {e}");
+        }
+    }
     Response::from_html(page)
 }
 
@@ -168,7 +196,11 @@ async fn settings(env: &Env) -> Result<Response> {
     let db = db::db(env)?;
     let rows = db::all_settings(&db).await?;
     let sources = db::source_health(&db, ingest::now()).await?;
-    let ranking = pages::ranking_section(&db).await?;
+    let ranking = format!(
+        "{}{}",
+        pages::ranking_section(&db).await?,
+        ui::usage_section(&db::recent_usage(&db, 7).await?)
+    );
     Response::from_html(ui::settings_page(&rows, &sources, &ranking, ingest::now()))
 }
 
@@ -262,6 +294,9 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     }
     if let Err(e) = ranking::run(&env).await {
         console_error!("cron: ranking failed: {e}");
+    }
+    if let Err(e) = synthesize::run(&env).await {
+        console_error!("cron: synthesis failed: {e}");
     }
 }
 

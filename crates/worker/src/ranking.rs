@@ -177,7 +177,7 @@ pub async fn score_all(db: &D1Database, profiles: &Profiles, now: i64) -> Result
                 long_form: is_long_form(&types),
                 all_blocked: r.all_blocked,
                 author_blocked: r.all_authors_blocked,
-                updated: false,
+                updated: news_core::synth::is_updated(r.seen_version, r.latest_version),
             };
             let breakdown = score(&inputs, &weights, &params);
             let json = serde_json::to_string(&breakdown).unwrap_or_else(|_| "{}".into());

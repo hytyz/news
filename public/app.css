@@ -573,6 +573,52 @@ details.source[open] .labels {
 .label-progress {
 	font-weight: 700;
 }
+
+.combined {
+	margin: 0 0 1.5rem;
+}
+.combined .segment {
+	line-height: 1.6;
+	margin: 0 0 0.9rem;
+}
+.segment.new {
+	border-left: 4px solid var(--accent);
+	padding-left: 0.6rem;
+}
+.source-tag {
+	display: inline-block;
+	font-size: 0.7rem;
+	line-height: 1.2;
+	padding: 0.05rem 0.3rem;
+	margin: 0 0.15rem;
+	border: 1px solid var(--border-subtle);
+	color: var(--text-muted);
+	text-decoration: none;
+	vertical-align: middle;
+	white-space: nowrap;
+}
+.source-tag:hover {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+.conflict {
+	border: 2px solid var(--border);
+	padding: 0.6rem 0.8rem;
+}
+.conflict-title {
+	margin: 0 0 0.4rem;
+	font-size: 0.85rem;
+	font-weight: 700;
+	color: var(--text-muted);
+}
+.conflict ul {
+	margin: 0;
+	padding-left: 1.1rem;
+}
+.conflict li {
+	margin: 0.3rem 0;
+	line-height: 1.5;
+}
 .push-controls[hidden],
 [data-push][hidden] {
 	display: none;

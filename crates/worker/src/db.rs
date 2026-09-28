@@ -1473,3 +1473,166 @@ pub async fn pipeline_counts(db: &D1Database, since: i64) -> Result<Option<Pipel
     .first(None)
     .await
 }
+
+pub async fn add_usage(db: &D1Database, stage: &str, model: &str, input_tokens: u64, output_tokens: u64, now: i64) -> Result<()> {
+    db.prepare(
+        "INSERT INTO usage (day, stage, model, calls, input_tokens, output_tokens)
+         VALUES (date(?1, 'unixepoch'), ?2, ?3, 1, ?4, ?5)
+         ON CONFLICT (day, stage, model) DO UPDATE SET
+             calls = calls + 1,
+             input_tokens = input_tokens + excluded.input_tokens,
+             output_tokens = output_tokens + excluded.output_tokens",
+    )
+    .bind(&[int(now), text(stage), text(model), int(input_tokens as i64), int(output_tokens as i64)])?
+    .run()
+    .await
+    .map(|_| ())
+}
+
+#[derive(Deserialize)]
+pub struct UsageRow {
+    pub day: String,
+    pub stage: String,
+    pub model: String,
+    pub calls: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+}
+
+pub async fn recent_usage(db: &D1Database, days: i64) -> Result<Vec<UsageRow>> {
+    db.prepare(
+        "SELECT day, stage, model, calls, input_tokens, output_tokens FROM usage
+         WHERE day >= date('now', ?1) ORDER BY day DESC, stage, model",
+    )
+    .bind(&[text(&format!("-{} days", days.max(1)))])?
+    .all()
+    .await?
+    .results()
+}
+
+#[derive(Deserialize)]
+pub struct SynthTarget {
+    pub cluster_id: i64,
+    pub first_seen: i64,
+}
+
+pub async fn synth_targets(db: &D1Database) -> Result<Vec<SynthTarget>> {
+    db.prepare(
+        "SELECT c.id AS cluster_id, c.first_seen FROM slots s JOIN clusters c ON c.id = s.cluster_id
+         WHERE s.lane = 'main' ORDER BY s.slot_no",
+    )
+    .all()
+    .await?
+    .results()
+}
+
+#[derive(Deserialize)]
+pub struct SynthMember {
+    pub id: i64,
+    pub outlet: String,
+    pub state_media: i64,
+    pub state_aligned: i64,
+    pub paywalled: i64,
+    pub primary_source: i64,
+    pub opinion_default: i64,
+    pub language: Option<String>,
+    pub content_origin: String,
+    pub fetch_note: Option<String>,
+    pub content_text: Option<String>,
+}
+
+pub async fn synth_members(db: &D1Database, cluster_id: i64) -> Result<Vec<SynthMember>> {
+    db.prepare(
+        "SELECT a.id, s.name AS outlet, s.state_media, s.state_aligned, s.paywalled, s.primary_source,
+                s.opinion_default, a.language, a.content_origin, a.fetch_note, a.content_text
+         FROM articles a JOIN sources s ON s.id = a.source_id
+         WHERE a.cluster_id = ?1 ORDER BY a.published_at",
+    )
+    .bind(&[int(cluster_id)])?
+    .all()
+    .await?
+    .results()
+}
+
+#[derive(Deserialize)]
+pub struct SynthRow {
+    pub version: i64,
+    pub status: String,
+    pub source_hash: String,
+    pub body_json: Option<String>,
+    pub new_segment_ids: Option<String>,
+    pub translation_json: Option<String>,
+}
+
+pub async fn latest_synthesis(db: &D1Database, cluster_id: i64) -> Result<Option<SynthRow>> {
+    db.prepare(
+        "SELECT version, status, source_hash, body_json, new_segment_ids, translation_json FROM syntheses
+         WHERE cluster_id = ?1 ORDER BY version DESC LIMIT 1",
+    )
+    .bind(&[int(cluster_id)])?
+    .first(None)
+    .await
+}
+
+pub async fn latest_ok_synthesis(db: &D1Database, cluster_id: i64) -> Result<Option<SynthRow>> {
+    db.prepare(
+        "SELECT version, status, source_hash, body_json, new_segment_ids, translation_json FROM syntheses
+         WHERE cluster_id = ?1 AND status = 'ok' ORDER BY version DESC LIMIT 1",
+    )
+    .bind(&[int(cluster_id)])?
+    .first(None)
+    .await
+}
+
+pub struct NewSynthesis<'a> {
+    pub cluster_id: i64,
+    pub model: &'a str,
+    pub source_hash: &'a str,
+    pub status: &'a str,
+    pub body_json: Option<&'a str>,
+    pub error: Option<&'a str>,
+    pub new_segment_ids: Option<&'a str>,
+    pub now: i64,
+}
+
+pub async fn save_synthesis(db: &D1Database, s: &NewSynthesis<'_>) -> Result<()> {
+    db.prepare(
+        "INSERT INTO syntheses (cluster_id, version, model, created_at, source_hash, status, body_json, error, new_segment_ids)
+         VALUES (?1, (SELECT COALESCE(MAX(version), 0) + 1 FROM syntheses WHERE cluster_id = ?1),
+                 ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )
+    .bind(&[
+        int(s.cluster_id),
+        text(s.model),
+        int(s.now),
+        text(s.source_hash),
+        text(s.status),
+        opt_text(s.body_json),
+        opt_text(s.error),
+        opt_text(s.new_segment_ids),
+    ])?
+    .run()
+    .await
+    .map(|_| ())
+}
+
+pub async fn mark_seen(db: &D1Database, cluster_id: i64, version: i64, now: i64) -> Result<()> {
+    db.prepare(
+        "INSERT INTO reading (cluster_id, opened_at, last_seen_version) VALUES (?1, ?2, ?3)
+         ON CONFLICT (cluster_id) DO UPDATE SET opened_at = excluded.opened_at,
+             last_seen_version = MAX(COALESCE(last_seen_version, 0), excluded.last_seen_version)",
+    )
+    .bind(&[int(cluster_id), int(now), int(version)])?
+    .run()
+    .await
+    .map(|_| ())
+}
+
+pub async fn last_seen_version(db: &D1Database, cluster_id: i64) -> Result<Option<i64>> {
+    let v: Option<Option<i64>> = db
+        .prepare("SELECT last_seen_version FROM reading WHERE cluster_id = ?1")
+        .bind(&[int(cluster_id)])?
+        .first(Some("last_seen_version"))
+        .await?;
+    Ok(v.flatten())
+}

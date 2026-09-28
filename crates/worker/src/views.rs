@@ -45,8 +45,8 @@ pub fn cards(rows: &[CardRow], members: &[MemberRow], ctx: &Context<'_>) -> Vec<
             });
             Some(Card {
                 id: r.id,
-                title: lead.title.clone(),
-                updated: false,
+                title: r.synth_headline.clone().unwrap_or_else(|| lead.title.clone()),
+                updated: news_core::synth::is_updated(r.seen_version, r.latest_version),
                 lead: lead.lead.clone(),
                 sources: sources_label(&lead.source_name, lead.author_name.as_deref(), r.source_count),
                 latest_at: r.latest_at,

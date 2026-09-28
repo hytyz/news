@@ -351,6 +351,28 @@ pub fn retry_prompt(user: &str, reasons: &[String]) -> String {
     format!("{user}\nYour previous reply was rejected for these reasons. Fix every one and reply with the full JSON again:\n{list}")
 }
 
+pub fn new_segment_ids(previous: Option<&Synthesis>, next: &Synthesis, new_sources: &[String]) -> Vec<String> {
+    let Some(prev) = previous else {
+        return Vec::new();
+    };
+    let old_texts: Vec<String> = prev
+        .segments
+        .iter()
+        .flat_map(|s| s.text.iter().cloned().chain(s.claims.iter().map(|c| c.text.clone())))
+        .map(|t| normalize(&t))
+        .collect();
+    next.segments
+        .iter()
+        .filter(|s| {
+            let texts: Vec<String> = s.text.iter().cloned().chain(s.claims.iter().map(|c| c.text.clone())).map(|t| normalize(&t)).collect();
+            let unseen = texts.iter().any(|t| !old_texts.contains(t));
+            let cites_new = s.cited().iter().any(|c| new_sources.iter().any(|n| n == c));
+            unseen || cites_new
+        })
+        .map(|s| s.id.clone())
+        .collect()
+}
+
 pub fn usable_text(source_paywalled: bool, content_origin: &str, has_text: bool) -> bool {
     has_text && (!source_paywalled || content_origin == "feed")
 }
@@ -585,6 +607,18 @@ mod tests {
         assert!(user.contains("language \"en\""));
         let retry = retry_prompt(&user, &[Violation::UnknownPrimary("S7".into()).to_string()]);
         assert!(retry.contains("- primary_link S7 was not provided"));
+    }
+
+    #[test]
+    fn new_segment_ids_table() {
+        assert!(new_segment_ids(None, &good(), &[]).is_empty());
+        let mut next = good();
+        next.segments.push(fact("g3", "A third outlet confirmed the toll.", &["S3"]));
+        assert_eq!(new_segment_ids(Some(&good()), &next, &["S3".into()]), vec!["g3".to_string()]);
+        let mut edited = good();
+        edited.segments[0] = fact("g1", "The mayor promised to rebuild.", &["S1"]);
+        assert_eq!(new_segment_ids(Some(&good()), &edited, &[]), vec!["g1".to_string()]);
+        assert!(new_segment_ids(Some(&good()), &good(), &[]).is_empty());
     }
 
     #[test]

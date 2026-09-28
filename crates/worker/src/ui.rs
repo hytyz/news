@@ -3,6 +3,7 @@ use news_core::html::{escape, query_string};
 use news_core::labels::{source_labels, story_labels, Label, SourceFlags};
 use news_core::timefmt::relative;
 
+use news_core::synth::Segment;
 use serde_json::Value;
 
 use crate::db::{parse_images, SourceHealth, Story};
@@ -474,6 +475,7 @@ pub fn story_page(
     cluster_id: i64,
     lead: &Story,
     others: &[&Story],
+    combined: &Combined<'_>,
     now: i64,
 ) -> String {
     let next = format!("/story/{cluster_id}");
@@ -501,30 +503,57 @@ pub fn story_page(
         .unwrap_or_default();
     let url = escape(&lead.url);
     let removed = lead.removed_at.is_some() || others.iter().any(|s| s.removed_at.is_some());
-    let list: String = others.iter().map(|s| other_source(s, now, &rate(s))).collect();
-    let sources_html = if others.is_empty() {
-        String::new()
-    } else {
-        format!(r#"<section class="sources"><h2>also covered by {} more</h2>{list}</section>"#, others.len())
+    let all: Vec<&Story> = std::iter::once(lead).chain(others.iter().copied()).collect();
+    let updated = match combined {
+        Combined::Text { highlight, .. } if !highlight.is_empty() => r#"<span class="pill">updated</span>"#,
+        _ => "",
     };
-    let (title, meta) = (
-        escape(&lead.title),
-        format!("{}{} · {}", escape(&lead.source_name), byline(lead), relative(lead.published_at, now)),
-    );
-    let main = format!(
-        r#"{notices}{images}<div class="story-text">{body}</div><p><a href="{url}" target="_blank" rel="noopener noreferrer">continue at {source}</a></p>{lead_rate}"#,
-        notices = notices(lead, now),
-        images = images_html(lead.id, parse_images(lead.images_json.as_deref()).len()),
-        body = article_body(lead),
-        source = escape(&lead.source_name),
-        lead_rate = rate(lead),
-    );
+    let (title, meta, main, sources_html) = match combined {
+        Combined::Text { headline, .. } => {
+            let list: String = all.iter().map(|s| other_source(s, now, &rate(s))).collect();
+            (
+                escape(headline),
+                format!("combined from {} sources · {}", all.len(), relative(lead.published_at, now)),
+                combined_html(combined, &all),
+                format!(r#"<section class="sources"><h2>the sources</h2>{list}</section>"#),
+            )
+        }
+        Combined::Fallback | Combined::None => {
+            let note = if matches!(combined, Combined::Fallback) {
+                format!(
+                    r#"<div class="notice"><p>these sources could not be combined reliably, so this shows the most complete report, from {}</p></div>"#,
+                    escape(&lead.source_name)
+                )
+            } else {
+                String::new()
+            };
+            let list: String = others.iter().map(|s| other_source(s, now, &rate(s))).collect();
+            let sources_html = if others.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<section class="sources"><h2>also covered by {} more</h2>{list}</section>"#, others.len())
+            };
+            (
+                escape(&lead.title),
+                format!("{}{} · {}", escape(&lead.source_name), byline(lead), relative(lead.published_at, now)),
+                format!(
+                    r#"{note}{notices}{images}<div class="story-text">{body}</div><p><a href="{url}" target="_blank" rel="noopener noreferrer">continue at {source}</a></p>{lead_rate}"#,
+                    notices = notices(lead, now),
+                    images = images_html(lead.id, parse_images(lead.images_json.as_deref()).len()),
+                    body = article_body(lead),
+                    source = escape(&lead.source_name),
+                    lead_rate = rate(lead),
+                ),
+                sources_html,
+            )
+        }
+    };
     let body = format!(
         r#"<section class="page-story">
 	<div class="story-main">
 		<p class="card-source">{meta}</p>
 		<h1>{title}</h1>
-		<div class="labels">{chip}{state}{labels}</div>
+		<div class="labels">{chip}{updated}{state}{labels}</div>
 		{main}
 		{sources_html}
 	</div>
@@ -827,4 +856,90 @@ pub fn eval_page(v: &EvalView<'_>) -> String {
 </section>"#
     );
     layout("evaluate", Screen::Settings, &body)
+}
+
+pub enum Combined<'a> {
+    Text {
+        headline: &'a str,
+        segments: &'a [Segment],
+        sources: &'a [(String, i64)],
+        highlight: &'a [String],
+    },
+    Fallback,
+    None,
+}
+
+fn source_tags(ids: &[String], sources: &[(String, i64)], articles: &[&Story]) -> String {
+    ids.iter()
+        .filter_map(|sid| {
+            let article_id = sources.iter().find(|(s, _)| s == sid).map(|(_, a)| *a)?;
+            let a = articles.iter().find(|a| a.id == article_id)?;
+            let state = if a.state_media != 0 {
+                " · state"
+            } else if a.state_aligned != 0 {
+                " · state-aligned"
+            } else {
+                ""
+            };
+            Some(format!(
+                r#"<a class="source-tag" href="{}" target="_blank" rel="noopener noreferrer">{}{state}</a>"#,
+                escape(&a.url),
+                escape(&a.source_name)
+            ))
+        })
+        .collect()
+}
+
+fn combined_html(c: &Combined<'_>, articles: &[&Story]) -> String {
+    let Combined::Text { segments, sources, highlight, .. } = c else {
+        return String::new();
+    };
+    let body: String = segments
+        .iter()
+        .map(|seg| {
+            let class = if highlight.contains(&seg.id) { "segment new" } else { "segment" };
+            if seg.is_conflict() {
+                let claims: String = seg
+                    .claims
+                    .iter()
+                    .map(|cl| format!("<li>{} {}</li>", escape(&cl.text), source_tags(&cl.sources, sources, articles)))
+                    .collect();
+                format!(r#"<div class="{class} conflict"><p class="conflict-title">sources disagree</p><ul>{claims}</ul></div>"#)
+            } else {
+                format!(
+                    r#"<p class="{class}">{} {}</p>"#,
+                    escape(seg.text.as_deref().unwrap_or("")),
+                    source_tags(&seg.sources, sources, articles)
+                )
+            }
+        })
+        .collect();
+    format!(r#"<div class="combined">{body}</div>"#)
+}
+
+pub fn usage_section(rows: &[crate::db::UsageRow]) -> String {
+    if rows.is_empty() {
+        return r#"<h2>model usage, last 7 days</h2><p class="empty">no calls recorded yet</p>"#.to_string();
+    }
+    let trs: String = rows
+        .iter()
+        .map(|r| {
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                escape(&r.day),
+                escape(&r.stage),
+                escape(r.model.rsplit('/').next().unwrap_or(&r.model)),
+                r.calls,
+                r.input_tokens,
+                r.output_tokens
+            )
+        })
+        .collect();
+    format!(
+        r#"<h2>model usage, last 7 days</h2>
+	<div class="table-wrap"><table class="data-table">
+		<thead><tr><th>day</th><th>stage</th><th>model</th><th>calls</th><th>tokens in</th><th>tokens out</th></tr></thead>
+		<tbody>{trs}</tbody>
+	</table></div>"#
+    )
 }

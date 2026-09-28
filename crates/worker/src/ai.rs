@@ -54,6 +54,12 @@ impl<'a> Ai<'a> {
         serde_wasm_bindgen::from_value(out).map_err(|e| Error::RustError(e.to_string()))
     }
 
+    pub async fn record(&self, stage: &str, model: &str, input_tokens: u64, output_tokens: u64) {
+        if let Err(e) = db::add_usage(self.db, stage, model, input_tokens, output_tokens, crate::ingest::now()).await {
+            console_error!("usage: failed to record {stage}/{model}: {e}");
+        }
+    }
+
     pub async fn embed(&self, stage: &str, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         #[derive(Serialize)]
         struct EmbedIn<'t> {
@@ -69,6 +75,8 @@ impl<'a> Ai<'a> {
         if vectors.len() != texts.len() {
             return Err(Error::RustError(format!("asked for {} embeddings, got {}", texts.len(), vectors.len())));
         }
+        let approx_tokens = texts.iter().map(|t| t.chars().count() as u64 / 4 + 1).sum();
+        self.record(stage, model, approx_tokens, 0).await;
         Ok(vectors)
     }
 
@@ -90,6 +98,11 @@ impl<'a> Ai<'a> {
             temperature: 0.0,
         };
         let out: Value = self.run(model, &input).await?;
+        let usage = out.get("usage");
+        let tokens = |k: &str| usage.and_then(|u| u.get(k)).and_then(Value::as_u64);
+        let input_tokens = tokens("prompt_tokens").unwrap_or(((system.len() + user.len()) / 4) as u64);
+        let output_tokens = tokens("completion_tokens").unwrap_or(0);
+        self.record(stage, model, input_tokens, output_tokens).await;
         match out.get("response") {
             Some(Value::String(s)) => Ok(s.clone()),
             Some(other) => Ok(other.to_string()),
