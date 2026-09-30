@@ -63,7 +63,7 @@ pub async fn generate(env: &Env, db: &D1Database, call: &Call<'_>) -> Result<std
     let body = Body {
         system_instruction: Content { role: None, parts: [Part { text: system }] },
         contents: [Content { role: Some("user"), parts: [Part { text: user }] }],
-        generation_config: GenerationConfig { response_mime_type: "application/json", temperature: 0.2, max_output_tokens: 8_192 },
+        generation_config: GenerationConfig { response_mime_type: "application/json", temperature: 0.2, max_output_tokens: 16_384 },
     };
     let headers = Headers::new();
     headers.set("Content-Type", "application/json")?;
@@ -90,6 +90,9 @@ pub async fn generate(env: &Env, db: &D1Database, call: &Call<'_>) -> Result<std
     let finish = v.pointer("/candidates/0/finishReason").and_then(Value::as_str).unwrap_or("none");
     if reply.is_empty() {
         return Ok(Err(Failure::Unusable(format!("empty reply ({finish})"))));
+    }
+    if finish == "MAX_TOKENS" {
+        return Ok(Err(Failure::Unusable("reply truncated at the output token limit".into())));
     }
     let count = |k: &str| v.pointer(&format!("/usageMetadata/{k}")).and_then(Value::as_u64).unwrap_or(0);
     let (input_tokens, output_tokens) = (count("promptTokenCount"), count("candidatesTokenCount") + count("thoughtsTokenCount"));

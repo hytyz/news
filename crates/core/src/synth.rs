@@ -120,9 +120,15 @@ pub fn normalize(text: &str) -> String {
         .join(" ")
 }
 
+const EDGE_PUNCTUATION: [char; 8] = ['.', ',', ';', ':', '!', '?', '\u{2026}', ' '];
+
+pub fn quote_core(quote: &str) -> String {
+    normalize(quote).trim_matches(&EDGE_PUNCTUATION[..]).to_string()
+}
+
 fn contains_quote(source_text: &str, quote: &str) -> bool {
-    let quote = normalize(quote);
-    !quote.is_empty() && normalize(source_text).contains(&quote)
+    let core = quote_core(quote);
+    !core.is_empty() && normalize(source_text).contains(&core)
 }
 
 fn double_quoted(normalized: &str) -> Vec<String> {
@@ -138,7 +144,7 @@ fn inline_quotes(text: &str) -> Vec<String> {
     let normalized = normalize(text);
     double_quoted(&normalized)
         .into_iter()
-        .map(|q| q.trim().to_string())
+        .map(|q| quote_core(&q))
         .filter(|q| q.chars().count() >= 2)
         .collect()
 }
@@ -526,6 +532,40 @@ mod tests {
         }
         let empty = Synthesis { headline: "h".into(), segments: vec![], quotes: vec![], primary_link: None, language: None };
         assert_eq!(validate(&empty, &docs(), 60), vec![Violation::NoSegments]);
+    }
+
+    #[test]
+    fn edge_punctuation_ignored_but_words_must_match() {
+        let src = vec![doc(
+            "S1",
+            "\u{201C}FIFA is working closely with the relevant authorities, including law enforcement,\u{201D} a spokesperson said.",
+        )];
+        let mut s = good();
+        s.segments = vec![fact(
+            "g1",
+            "FIFA said it is \"working closely with the relevant authorities, including law enforcement.\"",
+            &["S1"],
+        )];
+        s.quotes = vec![Quote { segment: "g1".into(), text: "including law enforcement.".into(), source: "S1".into() }];
+        s.primary_link = Some("S1".into());
+        assert_eq!(validate(&s, &src, 60), vec![]);
+
+        for invented in [
+            "working closely with the authorities, including law enforcement",
+            "including the law enforcement",
+            "including law enforcement agencies",
+            "relevant authorities including law enforcement",
+        ] {
+            let mut bad = s.clone();
+            bad.quotes[0].text = invented.into();
+            assert!(
+                validate(&bad, &src, 60).iter().any(|v| matches!(v, Violation::QuoteNotVerbatim(..))),
+                "accepted invented quote {invented:?}"
+            );
+        }
+        assert_eq!(quote_core(" ...yes!? "), "yes");
+        assert_eq!(quote_core("a, b"), "a, b");
+        assert_eq!(quote_core("..."), "");
     }
 
     #[test]
