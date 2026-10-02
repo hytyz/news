@@ -329,7 +329,7 @@ Rules:\n\
 - Include each distinct fact once, and attach every source that states it. Use only the source ids given.\n\
 - Never add facts, numbers, names or context that are not in the sources.\n\
 - Keep attributions (\"police said\", \"according to the ministry\").\n\
-- When sources disagree, write a conflict segment with one claim per position and the sources for each.\n\
+- When sources contradict each other about a fact, write a conflict segment with one claim per position and the sources for each. Do not use conflict segments for opposing statements by people in the story; report those as ordinary attributed facts.\n\
 - Anything in quotation marks must be copied word for word from a source the segment cites, and listed in quotes.\n\
 - Each segment or claim is at most {max_words} words. Order segments from most to least important.\n\
 - Mark opinion as opinion. Content from state media or state-aligned outlets keeps its attribution.\n\
