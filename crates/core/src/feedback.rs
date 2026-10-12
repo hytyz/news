@@ -1,0 +1,407 @@
+use std::collections::BTreeMap;
+
+use crate::embed::normalize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Reason {
+    MoreLikeThis,
+    GreatWriter,
+    TrustedSource,
+    Important,
+    DontCare,
+    Boring,
+    WrongTopic,
+    PoorQuality,
+    AlreadyKnew,
+    TooLong,
+    QuickExit,
+    LongRead,
+}
+
+pub const STORY_REASONS: [Reason; 7] = [
+    Reason::MoreLikeThis,
+    Reason::Important,
+    Reason::DontCare,
+    Reason::Boring,
+    Reason::WrongTopic,
+    Reason::TooLong,
+    Reason::AlreadyKnew,
+];
+
+pub const SOURCE_REASONS: [Reason; 3] = [Reason::TrustedSource, Reason::PoorQuality, Reason::GreatWriter];
+
+impl Reason {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Reason::MoreLikeThis => "more_like_this",
+            Reason::GreatWriter => "great_writer",
+            Reason::TrustedSource => "trusted_source",
+            Reason::Important => "important",
+            Reason::DontCare => "dont_care",
+            Reason::Boring => "boring",
+            Reason::WrongTopic => "wrong_topic",
+            Reason::PoorQuality => "poor_quality",
+            Reason::AlreadyKnew => "already_knew",
+            Reason::TooLong => "too_long",
+            Reason::QuickExit => "quick_exit",
+            Reason::LongRead => "long_read",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Reason::MoreLikeThis => "more like this",
+            Reason::GreatWriter => "great writer",
+            Reason::TrustedSource => "trusted source",
+            Reason::Important => "important",
+            Reason::DontCare => "don't care",
+            Reason::Boring => "boring",
+            Reason::WrongTopic => "wrong topic",
+            Reason::PoorQuality => "poor quality",
+            Reason::AlreadyKnew => "already knew",
+            Reason::TooLong => "too long",
+            Reason::QuickExit => "left quickly",
+            Reason::LongRead => "read in full",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Reason> {
+        [
+            Reason::MoreLikeThis,
+            Reason::GreatWriter,
+            Reason::TrustedSource,
+            Reason::Important,
+            Reason::DontCare,
+            Reason::Boring,
+            Reason::WrongTopic,
+            Reason::PoorQuality,
+            Reason::AlreadyKnew,
+            Reason::TooLong,
+            Reason::QuickExit,
+            Reason::LongRead,
+        ]
+        .into_iter()
+        .find(|r| r.slug() == s)
+    }
+
+    pub fn is_implicit(self) -> bool {
+        matches!(self, Reason::QuickExit | Reason::LongRead)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Entity {
+    Topic(String),
+    Category(String),
+    Source(i64),
+    Author(i64),
+    ImportanceBias(String),
+    ContentTypeBias(String),
+}
+
+impl Entity {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Entity::Topic(_) => "topic",
+            Entity::Category(_) => "category",
+            Entity::Source(_) => "source",
+            Entity::Author(_) => "author",
+            Entity::ImportanceBias(_) => "importance_bias",
+            Entity::ContentTypeBias(_) => "content_type_bias",
+        }
+    }
+
+    pub fn id(&self) -> String {
+        match self {
+            Entity::Topic(s) | Entity::Category(s) | Entity::ImportanceBias(s) | Entity::ContentTypeBias(s) => s.clone(),
+            Entity::Source(n) | Entity::Author(n) => n.to_string(),
+        }
+    }
+
+    pub fn from_parts(kind: &str, id: &str) -> Option<Entity> {
+        Some(match kind {
+            "topic" => Entity::Topic(id.into()),
+            "category" => Entity::Category(id.into()),
+            "source" => Entity::Source(id.parse().ok()?),
+            "author" => Entity::Author(id.parse().ok()?),
+            "importance_bias" => Entity::ImportanceBias(id.into()),
+            "content_type_bias" => Entity::ContentTypeBias(id.into()),
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileKind {
+    Liked,
+    Disliked,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub subtopic: Option<String>,
+    pub category: Option<String>,
+    pub source_ids: Vec<i64>,
+    pub author_ids: Vec<i64>,
+}
+
+pub fn subtopic_key(subtopic: &str) -> Option<String> {
+    let key = subtopic.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    (!key.is_empty()).then_some(key)
+}
+
+const CATEGORY_SHARE: f64 = 0.5;
+
+fn topic_changes(s: &Snapshot, change: f64) -> Vec<(Entity, f64)> {
+    let sub = s.subtopic.as_deref().and_then(subtopic_key).map(|k| (Entity::Topic(k), change));
+    let cat = s.category.clone().map(|c| (Entity::Category(c), change * CATEGORY_SHARE));
+    sub.into_iter().chain(cat).collect()
+}
+
+fn each_source(s: &Snapshot, change: f64) -> Vec<(Entity, f64)> {
+    s.source_ids.iter().map(|id| (Entity::Source(*id), change)).collect()
+}
+
+fn each_author(s: &Snapshot, change: f64) -> Vec<(Entity, f64)> {
+    s.author_ids.iter().map(|id| (Entity::Author(*id), change)).collect()
+}
+
+pub fn changes(reason: Reason, s: &Snapshot) -> Vec<(Entity, f64)> {
+    let importance_key = s.subtopic.as_deref().and_then(subtopic_key).or_else(|| s.category.clone());
+    match reason {
+        Reason::MoreLikeThis => topic_changes(s, 1.0),
+        Reason::GreatWriter => each_author(s, 1.0),
+        Reason::TrustedSource => each_source(s, 1.0),
+        Reason::Important => importance_key.map(|k| vec![(Entity::ImportanceBias(k), 0.5)]).unwrap_or_default(),
+        Reason::DontCare => importance_key.map(|k| vec![(Entity::ImportanceBias(k), -0.5)]).unwrap_or_default(),
+        Reason::Boring => [topic_changes(s, -1.0), each_author(s, -0.5)].concat(),
+        Reason::WrongTopic => topic_changes(s, -1.5),
+        Reason::PoorQuality => [each_source(s, -1.0), each_author(s, -1.0)].concat(),
+        Reason::AlreadyKnew => each_source(s, -0.3),
+        Reason::TooLong => s.category.clone().map(|c| vec![(Entity::ContentTypeBias(c), -0.5)]).unwrap_or_default(),
+        Reason::QuickExit => topic_changes(s, -0.3),
+        Reason::LongRead => topic_changes(s, 0.2),
+    }
+}
+
+pub fn profile_membership(reason: Reason) -> Option<ProfileKind> {
+    match reason {
+        Reason::MoreLikeThis => Some(ProfileKind::Liked),
+        Reason::WrongTopic => Some(ProfileKind::Disliked),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rates {
+    pub eta: f64,
+    pub implicit_divisor: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Weight {
+    pub weight: f64,
+    pub n_obs: i64,
+}
+
+pub fn step(w: Weight, change: f64, eta: f64) -> Weight {
+    Weight { weight: w.weight + eta * change / (1.0 + w.n_obs as f64).sqrt(), n_obs: w.n_obs + 1 }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Explicit,
+    Implicit,
+    Onboarding,
+}
+
+impl Kind {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Kind::Explicit => "explicit",
+            Kind::Implicit => "implicit",
+            Kind::Onboarding => "onboarding",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Kind> {
+        [Kind::Explicit, Kind::Implicit, Kind::Onboarding].into_iter().find(|k| k.slug() == s)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub kind: Kind,
+    pub cluster_id: Option<i64>,
+    pub article_id: Option<i64>,
+    pub reason: Reason,
+    pub value: f64,
+    pub undo: bool,
+    pub snapshot: Snapshot,
+    pub centroid: Option<Vec<f32>>,
+    pub at: i64,
+}
+
+pub fn rate(reason: Reason, r: &Rates) -> f64 {
+    if reason.is_implicit() {
+        r.eta / r.implicit_divisor.max(1.0)
+    } else {
+        r.eta
+    }
+}
+
+pub type Weights = BTreeMap<Entity, Weight>;
+
+pub fn apply(weights: &mut Weights, e: &Event, r: &Rates) {
+    let eta = rate(e.reason, r);
+    for (entity, change) in changes(e.reason, &e.snapshot) {
+        let current = weights.get(&entity).copied().unwrap_or_default();
+        weights.insert(entity, step(current, change * e.value, eta));
+    }
+}
+
+fn same_tap(a: &Event, b: &Event) -> bool {
+    a.kind == b.kind && a.cluster_id == b.cluster_id && a.article_id == b.article_id && a.reason == b.reason
+}
+
+pub fn active_taps(events: &[Event]) -> Vec<(Reason, Option<i64>)> {
+    effective(events).iter().filter(|e| e.kind == Kind::Explicit).map(|e| (e.reason, e.article_id)).collect()
+}
+
+pub fn has_rating(events: &[Event]) -> bool {
+    effective(events).iter().any(|e| e.kind == Kind::Explicit)
+}
+
+pub fn effective(events: &[Event]) -> Vec<&Event> {
+    let mut kept: Vec<&Event> = Vec::new();
+    for e in events {
+        if e.undo {
+            if let Some(i) = kept.iter().rposition(|k| same_tap(k, e)) {
+                kept.remove(i);
+            }
+        } else {
+            kept.push(e);
+        }
+    }
+    kept
+}
+
+pub fn is_active(events: &[Event], probe: &Event) -> bool {
+    effective(events).iter().any(|e| same_tap(e, probe))
+}
+
+pub fn replay(events: &[Event], r: &Rates) -> Weights {
+    let mut weights = Weights::new();
+    for e in effective(events) {
+        apply(&mut weights, e, r);
+    }
+    weights
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const R: Rates = Rates { eta: 0.3, implicit_divisor: 3.0 };
+
+    fn snap() -> Snapshot {
+        Snapshot { subtopic: Some(" Path of Exile 2 League ".into()), category: Some("games".into()), source_ids: vec![4, 5], author_ids: vec![9] }
+    }
+
+    fn ev(reason: Reason, undo: bool) -> Event {
+        Event {
+            kind: Kind::Explicit,
+            cluster_id: Some(1),
+            article_id: None,
+            reason,
+            value: 1.0,
+            undo,
+            snapshot: snap(),
+            centroid: None,
+            at: 0,
+        }
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn reason_slugs_round_trip() {
+        for r in [STORY_REASONS.as_slice(), SOURCE_REASONS.as_slice(), &[Reason::QuickExit, Reason::LongRead]].concat() {
+            assert_eq!(Reason::parse(r.slug()), Some(r));
+        }
+        assert_eq!(Reason::parse("nope"), None);
+    }
+
+    #[test]
+    fn changes_table() {
+        let topic = Entity::Topic("path of exile 2 league".into());
+        let cat = Entity::Category("games".into());
+        let cases: Vec<(Reason, Vec<(Entity, f64)>)> = vec![
+            (Reason::MoreLikeThis, vec![(topic.clone(), 1.0), (cat.clone(), 0.5)]),
+            (Reason::GreatWriter, vec![(Entity::Author(9), 1.0)]),
+            (Reason::TrustedSource, vec![(Entity::Source(4), 1.0), (Entity::Source(5), 1.0)]),
+            (Reason::Important, vec![(Entity::ImportanceBias("path of exile 2 league".into()), 0.5)]),
+            (Reason::DontCare, vec![(Entity::ImportanceBias("path of exile 2 league".into()), -0.5)]),
+            (Reason::Boring, vec![(topic.clone(), -1.0), (cat.clone(), -0.5), (Entity::Author(9), -0.5)]),
+            (Reason::WrongTopic, vec![(topic.clone(), -1.5), (cat.clone(), -0.75)]),
+            (Reason::PoorQuality, vec![(Entity::Source(4), -1.0), (Entity::Source(5), -1.0), (Entity::Author(9), -1.0)]),
+            (Reason::AlreadyKnew, vec![(Entity::Source(4), -0.3), (Entity::Source(5), -0.3)]),
+            (Reason::TooLong, vec![(Entity::ContentTypeBias("games".into()), -0.5)]),
+            (Reason::QuickExit, vec![(topic.clone(), -0.3), (cat.clone(), -0.15)]),
+            (Reason::LongRead, vec![(topic, 0.2), (cat, 0.1)]),
+        ];
+        for (reason, expected) in cases {
+            assert_eq!(changes(reason, &snap()), expected, "{reason:?}");
+        }
+        let bare = Snapshot { category: Some("games".into()), ..Snapshot::default() };
+        assert_eq!(changes(Reason::Important, &bare), vec![(Entity::ImportanceBias("games".into()), 0.5)]);
+        assert!(changes(Reason::TooLong, &Snapshot::default()).is_empty());
+    }
+
+    #[test]
+    fn step_damps_by_observations() {
+        let w1 = step(Weight::default(), 1.0, 0.3);
+        assert!(close(w1.weight, 0.3) && w1.n_obs == 1);
+        let w2 = step(w1, 1.0, 0.3);
+        assert!(close(w2.weight, 0.3 + 0.3 / 2f64.sqrt()));
+        let w3 = step(w2, -1.0, 0.3);
+        assert!(close(w3.weight, w2.weight - 0.3 / 3f64.sqrt()));
+    }
+
+    #[test]
+    fn undo_cancels_exactly_and_replay_matches_incremental() {
+        let events = vec![ev(Reason::MoreLikeThis, false), ev(Reason::Boring, false), ev(Reason::MoreLikeThis, true)];
+        let replayed = replay(&events, &R);
+        let mut only_boring = Weights::new();
+        apply(&mut only_boring, &ev(Reason::Boring, false), &R);
+        assert_eq!(replayed, only_boring);
+
+        let plain = vec![ev(Reason::MoreLikeThis, false), ev(Reason::TrustedSource, false), ev(Reason::LongRead, false)];
+        let mut incremental = Weights::new();
+        plain.iter().for_each(|e| apply(&mut incremental, e, &R));
+        assert_eq!(replay(&plain, &R), incremental);
+
+        assert!(!is_active(&events, &ev(Reason::MoreLikeThis, false)));
+        assert!(is_active(&events, &ev(Reason::Boring, false)));
+        let undo_nothing = vec![ev(Reason::Important, true)];
+        assert!(replay(&undo_nothing, &R).is_empty());
+    }
+
+    #[test]
+    fn entity_parts_round_trip() {
+        for e in [
+            Entity::Topic("x y".into()),
+            Entity::Category("games".into()),
+            Entity::Source(4),
+            Entity::Author(9),
+            Entity::ImportanceBias("x".into()),
+            Entity::ContentTypeBias("games".into()),
+        ] {
+            assert_eq!(Entity::from_parts(e.kind(), &e.id()), Some(e));
+        }
+        assert_eq!(Entity::from_parts("source", "abc"), None);
+        assert_eq!(Entity::from_parts("bogus", "1"), None);
+    }
+}

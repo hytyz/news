@@ -3,6 +3,7 @@ pub mod cluster;
 pub mod embed;
 pub mod extract;
 pub mod feed;
+pub mod feedback;
 pub mod html;
 pub mod images;
 pub mod labels;
