@@ -1636,3 +1636,21 @@ pub async fn last_seen_version(db: &D1Database, cluster_id: i64) -> Result<Optio
         .await?;
     Ok(v.flatten())
 }
+
+pub async fn weights(db: &D1Database) -> Result<news_core::feedback::Weights> {
+    #[derive(Deserialize)]
+    struct Row {
+        entity_type: String,
+        entity_id: String,
+        weight: f64,
+        n_obs: i64,
+    }
+    let rows: Vec<Row> = db.prepare("SELECT entity_type, entity_id, weight, n_obs FROM weights").all().await?.results()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| {
+            let entity = news_core::feedback::Entity::from_parts(&r.entity_type, &r.entity_id)?;
+            Some((entity, news_core::feedback::Weight { weight: r.weight, n_obs: r.n_obs }))
+        })
+        .collect())
+}

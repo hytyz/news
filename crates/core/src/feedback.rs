@@ -298,6 +298,37 @@ pub fn replay(events: &[Event], r: &Rates) -> Weights {
     weights
 }
 
+fn learned(w: &Weights, e: &Entity) -> Option<Weight> {
+    w.get(e).copied().filter(|x| x.n_obs > 0)
+}
+
+pub fn topic_weight(w: &Weights, subtopic: Option<&str>, category: &str) -> f64 {
+    subtopic
+        .and_then(subtopic_key)
+        .and_then(|k| learned(w, &Entity::Topic(k)))
+        .or_else(|| learned(w, &Entity::Category(category.into())))
+        .map_or(0.0, |x| x.weight)
+}
+
+pub fn importance_bias(w: &Weights, subtopic: Option<&str>, category: &str) -> f64 {
+    subtopic
+        .and_then(subtopic_key)
+        .and_then(|k| learned(w, &Entity::ImportanceBias(k)))
+        .or_else(|| learned(w, &Entity::ImportanceBias(category.into())))
+        .map_or(0.0, |x| x.weight)
+}
+
+pub fn mean_weight(w: &Weights, entities: &[Entity]) -> f64 {
+    if entities.is_empty() {
+        return 0.0;
+    }
+    entities.iter().map(|e| w.get(e).map_or(0.0, |x| x.weight)).sum::<f64>() / entities.len() as f64
+}
+
+pub fn content_type_bias(w: &Weights, category: &str) -> f64 {
+    w.get(&Entity::ContentTypeBias(category.into())).map_or(0.0, |x| x.weight)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,6 +418,29 @@ mod tests {
         assert!(is_active(&events, &ev(Reason::Boring, false)));
         let undo_nothing = vec![ev(Reason::Important, true)];
         assert!(replay(&undo_nothing, &R).is_empty());
+    }
+
+    #[test]
+    fn lookups_fall_back_and_average() {
+        let mut w = Weights::new();
+        assert_eq!(topic_weight(&w, Some("x"), "games"), 0.0);
+        w.insert(Entity::Category("games".into()), Weight { weight: -0.2, n_obs: 1 });
+        assert!(close(topic_weight(&w, Some("x"), "games"), -0.2));
+        w.insert(Entity::Topic("x".into()), Weight { weight: 0.0, n_obs: 0 });
+        assert!(close(topic_weight(&w, Some("X "), "games"), -0.2));
+        w.insert(Entity::Topic("x".into()), Weight { weight: 0.4, n_obs: 2 });
+        assert!(close(topic_weight(&w, Some("X "), "games"), 0.4));
+        assert!(close(topic_weight(&w, None, "games"), -0.2));
+
+        w.insert(Entity::ImportanceBias("games".into()), Weight { weight: -0.15, n_obs: 1 });
+        assert!(close(importance_bias(&w, Some("x"), "games"), -0.15));
+        w.insert(Entity::ImportanceBias("x".into()), Weight { weight: 0.3, n_obs: 2 });
+        assert!(close(importance_bias(&w, Some("x"), "games"), 0.3));
+
+        w.insert(Entity::Source(1), Weight { weight: 0.6, n_obs: 1 });
+        assert!(close(mean_weight(&w, &[Entity::Source(1), Entity::Source(2)]), 0.3));
+        assert_eq!(mean_weight(&w, &[]), 0.0);
+        assert_eq!(content_type_bias(&w, "games"), 0.0);
     }
 
     #[test]

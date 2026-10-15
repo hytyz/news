@@ -4,6 +4,7 @@ use news_core::classify::{parse, summarize, system_prompt, user_prompt, ArticleL
 use news_core::cluster::{lead_article, LeadCandidate};
 use news_core::embed::{decode, decode_i8, dot, encode_i8, normalize};
 use news_core::extract::has_full_text;
+use news_core::feedback::{self, Entity};
 use news_core::prefilter::{best_profile, passes};
 use news_core::scoring::{is_long_form, score, HalfLives, Inputs, Params, Weights};
 use news_core::slots::{allocate, Candidate, Params as SlotParams, Placed};
@@ -151,12 +152,16 @@ async fn score_params(db: &D1Database) -> Result<(Weights, Params)> {
         half_lives: db::setting::<HalfLives>(db, "recency_half_life_hours").await?,
         all_blocked_penalty: db::setting(db, "all_blocked_penalty").await?,
         updated_boost: db::setting(db, "updated_boost").await?,
+        favourite_bonus: db::setting(db, "favourite_author_bonus").await?,
+        importance_bias_points: db::setting(db, "importance_bias_points").await?,
+        long_form_penalty_max: db::setting(db, "long_form_penalty_max").await?,
     };
     Ok((weights, params))
 }
 
 pub async fn score_all(db: &D1Database, profiles: &Profiles, now: i64) -> Result<usize> {
     let (weights, params) = score_params(db).await?;
+    let learned = db::weights(db).await?;
     let rows = db::score_candidates(db, now - WINDOW_SECS).await?;
     let scored: Vec<db::Scored> = rows
         .iter()
@@ -168,9 +173,12 @@ pub async fn score_all(db: &D1Database, profiles: &Profiles, now: i64) -> Result
                 liked_similarity: sim(profiles.liked_for(&r.category)),
                 disliked_similarity: sim(profiles.disliked_for(&r.category)),
                 importance: u8::try_from(r.importance.clamp(0, 10)).unwrap_or(0),
-                topic_weight: 0.0,
-                source_weight: 0.0,
-                author_weight: 0.0,
+                topic_weight: feedback::topic_weight(&learned, r.subtopic.as_deref(), &r.category),
+                source_weight: feedback::mean_weight(&learned, &r.source_ids.iter().map(|id| Entity::Source(*id)).collect::<Vec<_>>()),
+                author_weight: feedback::mean_weight(&learned, &r.author_ids.iter().map(|id| Entity::Author(*id)).collect::<Vec<_>>()),
+                favourite_author: r.favourite_author,
+                importance_bias: feedback::importance_bias(&learned, r.subtopic.as_deref(), &r.category),
+                long_form_bias: feedback::content_type_bias(&learned, &r.category),
                 independent_sources: usize::try_from(r.source_count).unwrap_or(0),
                 has_primary: r.has_primary,
                 age_hours: (now - r.latest_at) as f64 / 3600.0,
