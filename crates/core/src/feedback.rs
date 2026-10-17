@@ -30,6 +30,9 @@ pub const STORY_REASONS: [Reason; 7] = [
 
 pub const SOURCE_REASONS: [Reason; 3] = [Reason::TrustedSource, Reason::PoorQuality, Reason::GreatWriter];
 
+pub const DISMISS_REASONS: [Reason; 5] =
+    [Reason::DontCare, Reason::Boring, Reason::WrongTopic, Reason::PoorQuality, Reason::AlreadyKnew];
+
 impl Reason {
     pub fn slug(self) -> &'static str {
         match self {
@@ -82,6 +85,10 @@ impl Reason {
         ]
         .into_iter()
         .find(|r| r.slug() == s)
+    }
+
+    pub fn dismisses(self) -> bool {
+        DISMISS_REASONS.contains(&self)
     }
 
     pub fn is_implicit(self) -> bool {
@@ -268,8 +275,32 @@ pub fn active_taps(events: &[Event]) -> Vec<(Reason, Option<i64>)> {
     effective(events).iter().filter(|e| e.kind == Kind::Explicit).map(|e| (e.reason, e.article_id)).collect()
 }
 
+pub fn dismissed(events: &[Event]) -> bool {
+    effective(events).iter().any(|e| e.kind == Kind::Explicit && e.reason.dismisses())
+}
+
 pub fn has_rating(events: &[Event]) -> bool {
     effective(events).iter().any(|e| e.kind == Kind::Explicit)
+}
+
+pub fn profile_inputs(events: &[Event]) -> (Vec<Rated>, BTreeMap<String, usize>) {
+    let counted: Vec<&Event> = effective(events).into_iter().filter(|e| e.kind != Kind::Implicit).collect();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for category in counted.iter().filter_map(|e| e.snapshot.category.clone()) {
+        *counts.entry(category).or_default() += 1;
+    }
+    let rated = counted
+        .iter()
+        .filter_map(|e| {
+            Some(Rated {
+                category: e.snapshot.category.clone()?,
+                kind: profile_membership(e.reason)?,
+                centroid: e.centroid.clone()?,
+                at: e.at,
+            })
+        })
+        .collect();
+    (rated, counts)
 }
 
 pub fn effective(events: &[Event]) -> Vec<&Event> {
@@ -329,6 +360,49 @@ pub fn content_type_bias(w: &Weights, category: &str) -> f64 {
     w.get(&Entity::ContentTypeBias(category.into())).map_or(0.0, |x| x.weight)
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rated {
+    pub category: String,
+    pub kind: ProfileKind,
+    pub centroid: Vec<f32>,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuiltProfile {
+    pub category: String,
+    pub kind: ProfileKind,
+    pub vector: Vec<f32>,
+    pub ratings: usize,
+}
+
+fn weighted_mean(items: &[&Rated], now: i64, half_life_secs: f64) -> Option<Vec<f32>> {
+    let dim = items.first()?.centroid.len();
+    let mut sum = vec![0f64; dim];
+    for r in items.iter().filter(|r| r.centroid.len() == dim) {
+        let w = 0.5_f64.powf((now - r.at).max(0) as f64 / half_life_secs.max(1.0));
+        for (s, x) in sum.iter_mut().zip(&r.centroid) {
+            *s += w * f64::from(*x);
+        }
+    }
+    let as_f32: Vec<f32> = sum.into_iter().map(|x| x as f32).collect();
+    normalize(&as_f32)
+}
+
+pub fn build_profiles(rated: &[Rated], ratings_per_category: &BTreeMap<String, usize>, now: i64, half_life_days: f64, min_ratings: usize) -> Vec<BuiltProfile> {
+    let half_life_secs = half_life_days * 86_400.0;
+    let mut out = Vec::new();
+    for (category, count) in ratings_per_category.iter().filter(|(_, n)| **n >= min_ratings) {
+        for kind in [ProfileKind::Liked, ProfileKind::Disliked] {
+            let items: Vec<&Rated> = rated.iter().filter(|r| &r.category == category && r.kind == kind).collect();
+            if let Some(vector) = weighted_mean(&items, now, half_life_secs) {
+                out.push(BuiltProfile { category: category.clone(), kind, vector, ratings: *count });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,11 +432,55 @@ mod tests {
     }
 
     #[test]
+    fn dismissal_follows_active_negative_taps() {
+        let boring = ev(Reason::Boring, false);
+        let undo = ev(Reason::Boring, true);
+        let liked = ev(Reason::MoreLikeThis, false);
+        let onboarding = Event { kind: Kind::Onboarding, ..boring.clone() };
+        let cases: Vec<(Vec<Event>, bool, bool)> = vec![
+            (vec![], false, false),
+            (vec![liked.clone()], false, true),
+            (vec![boring.clone()], true, true),
+            (vec![boring.clone(), undo.clone()], false, false),
+            (vec![boring.clone(), ev(Reason::WrongTopic, false), undo], true, true),
+            (vec![onboarding.clone()], false, false),
+            (vec![Event { kind: Kind::Implicit, ..ev(Reason::QuickExit, false) }], false, false),
+        ];
+        for (events, dismissed_expected, rated_expected) in cases {
+            assert_eq!(dismissed(&events), dismissed_expected, "{events:?}");
+            assert_eq!(has_rating(&events), rated_expected, "{events:?}");
+        }
+        assert!(!is_active(&[onboarding], &boring));
+        assert_eq!(
+            active_taps(&[liked, ev(Reason::TrustedSource, false), ev(Reason::TrustedSource, true)]),
+            vec![(Reason::MoreLikeThis, None)]
+        );
+    }
+
+    #[test]
+    fn profile_inputs_count_ratings_and_keep_members() {
+        let with = |reason, kind, centroid: Option<Vec<f32>>| Event { kind, centroid, ..ev(reason, false) };
+        let events = vec![
+            with(Reason::MoreLikeThis, Kind::Explicit, Some(vec![1.0, 0.0])),
+            with(Reason::WrongTopic, Kind::Onboarding, Some(vec![0.0, 1.0])),
+            with(Reason::Boring, Kind::Explicit, Some(vec![0.0, 1.0])),
+            with(Reason::MoreLikeThis, Kind::Explicit, None),
+            with(Reason::LongRead, Kind::Implicit, Some(vec![1.0, 0.0])),
+        ];
+        let (rated, counts) = profile_inputs(&events);
+        assert_eq!(counts.get("games"), Some(&4));
+        assert_eq!(rated.iter().map(|r| r.kind).collect::<Vec<_>>(), vec![ProfileKind::Liked, ProfileKind::Disliked]);
+        let (none, empty) = profile_inputs(&[]);
+        assert!(none.is_empty() && empty.is_empty());
+    }
+
+    #[test]
     fn reason_slugs_round_trip() {
         for r in [STORY_REASONS.as_slice(), SOURCE_REASONS.as_slice(), &[Reason::QuickExit, Reason::LongRead]].concat() {
             assert_eq!(Reason::parse(r.slug()), Some(r));
         }
         assert_eq!(Reason::parse("nope"), None);
+        assert!(Reason::Boring.dismisses() && !Reason::MoreLikeThis.dismisses() && !Reason::TooLong.dismisses());
     }
 
     #[test]
@@ -441,6 +559,29 @@ mod tests {
         assert!(close(mean_weight(&w, &[Entity::Source(1), Entity::Source(2)]), 0.3));
         assert_eq!(mean_weight(&w, &[]), 0.0);
         assert_eq!(content_type_bias(&w, "games"), 0.0);
+    }
+
+    fn rated(cat: &str, kind: ProfileKind, v: &[f32], at: i64) -> Rated {
+        Rated { category: cat.into(), kind, centroid: v.to_vec(), at }
+    }
+
+    #[test]
+    fn build_profiles_needs_enough_ratings_and_weights_recent() {
+        let now = 1_000 * 86_400;
+        let items = vec![
+            rated("games", ProfileKind::Liked, &[1.0, 0.0], now),
+            rated("games", ProfileKind::Liked, &[0.0, 1.0], now - 600 * 86_400),
+            rated("games", ProfileKind::Disliked, &[-1.0, 0.0], now),
+            rated("math", ProfileKind::Liked, &[0.0, 1.0], now),
+        ];
+        let counts: BTreeMap<String, usize> = [("games".to_string(), 12), ("math".to_string(), 3)].into();
+        let built = build_profiles(&items, &counts, now, 60.0, 10);
+        assert_eq!(built.len(), 2);
+        let liked = built.iter().find(|b| b.kind == ProfileKind::Liked).expect("liked");
+        assert_eq!(liked.category, "games");
+        assert!(liked.vector[0] > 0.99, "recent rating dominates: {:?}", liked.vector);
+        assert!(built.iter().all(|b| b.category == "games" && b.ratings == 12));
+        assert!(build_profiles(&[], &counts, now, 60.0, 10).is_empty());
     }
 
     #[test]
