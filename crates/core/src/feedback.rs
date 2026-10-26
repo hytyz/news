@@ -360,6 +360,36 @@ pub fn content_type_bias(w: &Weights, category: &str) -> f64 {
     w.get(&Entity::ContentTypeBias(category.into())).map_or(0.0, |x| x.weight)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Visit {
+    pub dwell_ms: i64,
+    pub words: i64,
+    pub rated: bool,
+    pub page_closed: bool,
+}
+
+pub fn implicit(v: &Visit, quick_exit_ms: i64, long_min_ms: i64) -> Option<Reason> {
+    if v.rated || v.dwell_ms <= 0 {
+        return None;
+    }
+    let reading_ms = (v.words.max(0) as f64 / 250.0 * 60_000.0 * 0.4) as i64;
+    if v.dwell_ms < quick_exit_ms {
+        v.page_closed.then_some(Reason::QuickExit)
+    } else if v.dwell_ms >= long_min_ms.max(reading_ms) {
+        Some(Reason::LongRead)
+    } else {
+        None
+    }
+}
+
+pub fn from_label(importance: i64, category_none: bool) -> Option<(Reason, f64)> {
+    match importance {
+        7..=10 => Some((Reason::MoreLikeThis, (importance - 6) as f64 / 4.0)),
+        1..=3 => Some((if category_none { Reason::WrongTopic } else { Reason::Boring }, (4 - importance) as f64 / 3.0)),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rated {
     pub category: String,
@@ -397,6 +427,37 @@ pub fn build_profiles(rated: &[Rated], ratings_per_category: &BTreeMap<String, u
             let items: Vec<&Rated> = rated.iter().filter(|r| &r.category == category && r.kind == kind).collect();
             if let Some(vector) = weighted_mean(&items, now, half_life_secs) {
                 out.push(BuiltProfile { category: category.clone(), kind, vector, ratings: *count });
+            }
+        }
+    }
+    out
+}
+
+pub fn onboarding_sample(candidates: &[(i64, String, String)], n: usize) -> Vec<i64> {
+    let mut buckets: BTreeMap<&str, Vec<&(i64, String, String)>> = BTreeMap::new();
+    for c in candidates {
+        buckets.entry(c.1.as_str()).or_default().push(c);
+    }
+    for bucket in buckets.values_mut() {
+        let mut by_type: BTreeMap<&str, Vec<&(i64, String, String)>> = BTreeMap::new();
+        for c in bucket.iter() {
+            by_type.entry(c.2.as_str()).or_default().push(c);
+        }
+        let mut interleaved = Vec::new();
+        let longest = by_type.values().map(Vec::len).max().unwrap_or(0);
+        for i in 0..longest {
+            interleaved.extend(by_type.values().filter_map(|v| v.get(i).copied()));
+        }
+        *bucket = interleaved;
+    }
+    let longest = buckets.values().map(Vec::len).max().unwrap_or(0);
+    let mut out = Vec::new();
+    for i in 0..longest {
+        for bucket in buckets.values() {
+            if let Some(c) = bucket.get(i) {
+                if out.len() < n {
+                    out.push(c.0);
+                }
             }
         }
     }
@@ -520,6 +581,14 @@ mod tests {
     }
 
     #[test]
+    fn implicit_uses_a_third_of_the_rate() {
+        let mut w = Weights::new();
+        apply(&mut w, &ev(Reason::QuickExit, false), &R);
+        let t = w[&Entity::Topic("path of exile 2 league".into())];
+        assert!(close(t.weight, -0.3 * 0.1));
+    }
+
+    #[test]
     fn undo_cancels_exactly_and_replay_matches_incremental() {
         let events = vec![ev(Reason::MoreLikeThis, false), ev(Reason::Boring, false), ev(Reason::MoreLikeThis, true)];
         let replayed = replay(&events, &R);
@@ -561,6 +630,48 @@ mod tests {
         assert_eq!(content_type_bias(&w, "games"), 0.0);
     }
 
+    #[test]
+    fn implicit_table() {
+        let cases = [
+            (5_000, 500, false, true, Some(Reason::QuickExit)),
+            (9_999, 500, false, true, Some(Reason::QuickExit)),
+            (5_000, 500, false, false, None),
+            (30_000, 500, false, true, None),
+            (60_000, 100, false, true, Some(Reason::LongRead)),
+            (60_000, 100, false, false, Some(Reason::LongRead)),
+            (60_000, 2_000, false, true, None),
+            (192_000, 2_000, false, true, Some(Reason::LongRead)),
+            (5_000, 500, true, true, None),
+            (0, 500, false, true, None),
+        ];
+        for (dwell_ms, words, rated, page_closed, expected) in cases {
+            let v = Visit { dwell_ms, words, rated, page_closed };
+            assert_eq!(implicit(&v, 10_000, 60_000), expected, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn from_label_table() {
+        let cases = [
+            (10, false, Some((Reason::MoreLikeThis, 1.0))),
+            (7, false, Some((Reason::MoreLikeThis, 0.25))),
+            (6, false, None),
+            (4, true, None),
+            (3, false, Some((Reason::Boring, 1.0 / 3.0))),
+            (1, false, Some((Reason::Boring, 1.0))),
+            (1, true, Some((Reason::WrongTopic, 1.0))),
+            (0, false, None),
+            (11, false, None),
+        ];
+        for (imp, none, expected) in cases {
+            let got = from_label(imp, none);
+            match (got, expected) {
+                (Some((r, v)), Some((er, evv))) => assert!(r == er && close(v, evv), "{imp} {none}"),
+                (g, e) => assert_eq!(g, e, "{imp} {none}"),
+            }
+        }
+    }
+
     fn rated(cat: &str, kind: ProfileKind, v: &[f32], at: i64) -> Rated {
         Rated { category: cat.into(), kind, centroid: v.to_vec(), at }
     }
@@ -582,6 +693,22 @@ mod tests {
         assert!(liked.vector[0] > 0.99, "recent rating dominates: {:?}", liked.vector);
         assert!(built.iter().all(|b| b.category == "games" && b.ratings == 12));
         assert!(build_profiles(&[], &counts, now, 60.0, 10).is_empty());
+    }
+
+    #[test]
+    fn onboarding_spreads_categories_and_types() {
+        let c = |id, cat: &str, t: &str| (id, cat.to_string(), t.to_string());
+        let cands = vec![
+            c(1, "a", "report"),
+            c(2, "a", "report"),
+            c(3, "a", "analysis"),
+            c(4, "b", "report"),
+            c(5, "c", "feature"),
+            c(6, "a", "report"),
+        ];
+        assert_eq!(onboarding_sample(&cands, 4), vec![3, 4, 5, 1]);
+        assert_eq!(onboarding_sample(&cands, 10).len(), 6);
+        assert!(onboarding_sample(&[], 5).is_empty());
     }
 
     #[test]

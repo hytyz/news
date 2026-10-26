@@ -518,6 +518,12 @@ details.source summary:hover {
 details.source[open] .labels {
 	margin: 0.6rem 0;
 }
+
+.pill.chip {
+	background: var(--accent);
+	color: var(--bg);
+	border-color: var(--accent);
+}
 .card-actions {
 	display: flex;
 	gap: 0.4rem;
@@ -618,6 +624,57 @@ details.source[open] .labels {
 .conflict li {
 	margin: 0.3rem 0;
 	line-height: 1.5;
+}
+
+.chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.4rem;
+}
+.chips form {
+	margin: 0;
+}
+.chip-toggle[aria-pressed='true'] {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--bg);
+}
+.rate {
+	margin: 2rem 0;
+}
+.rate h2 {
+	font-size: 1rem;
+	margin: 0 0 0.75rem;
+}
+.source-rate {
+	display: flex;
+	flex-direction: column;
+	gap: 0.4rem;
+	margin-top: 1rem;
+}
+.checks {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+}
+.check {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	cursor: pointer;
+}
+.check input {
+	appearance: none;
+	width: 1.1rem;
+	height: 1.1rem;
+	margin: 0;
+	border: 2px solid var(--border);
+	background: var(--bg);
+	cursor: pointer;
+}
+.check input:checked {
+	background: var(--accent);
+	border-color: var(--accent);
 }
 .push-controls[hidden],
 [data-push][hidden] {

@@ -5,6 +5,7 @@ mod enrich;
 mod gemini;
 mod img;
 mod ingest;
+mod learn;
 mod ranking;
 mod synthesize;
 mod net;
@@ -148,13 +149,46 @@ async fn story(_req: Request, id: &str, env: &Env) -> Result<Response> {
             console_error!("story: cluster_id={id} recheck enqueue failed: {e}");
         }
     }
-    let page = ui::story_page(id, lead, &others, &combined, now);
+    let active = learn::active(&db, id).await?;
+    let page = ui::story_page(id, lead, &others, &combined, &active, now);
     if let Some(row) = &ok {
         if let Err(e) = db::mark_seen(&db, id, row.version, now).await {
             console_error!("story: cluster_id={id} mark seen failed: {e}");
         }
     }
     Response::from_html(page)
+}
+
+fn feedback_tap(form: &FormData, cluster_id: i64) -> Option<learn::Tap> {
+    let reason = news_core::feedback::Reason::parse(&form.get_field("reason")?)?;
+    let kind = match form.get_field("kind").as_deref() {
+        Some("onboarding") => news_core::feedback::Kind::Onboarding,
+        _ => news_core::feedback::Kind::Explicit,
+    };
+    if reason.is_implicit() {
+        return None;
+    }
+    let article_id = form.get_field("article").and_then(|v| v.parse::<i64>().ok());
+    Some(learn::Tap { kind, cluster_id, article_id, reason, value: 1.0 })
+}
+
+async fn dismiss(db: &D1Database, form: &FormData, cluster_id: i64, now: i64) -> Result<()> {
+    let wanted: Vec<news_core::feedback::Reason> = form
+        .get_all("reason")
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| match e {
+            FormEntry::Field(v) => news_core::feedback::Reason::parse(&v),
+            FormEntry::File(_) => None,
+        })
+        .filter(|r| r.dismisses())
+        .collect();
+    let active = learn::active(db, cluster_id).await?;
+    for reason in wanted.into_iter().filter(|r| !active.contains(&(*r, None))) {
+        let tap = learn::Tap { kind: news_core::feedback::Kind::Explicit, cluster_id, article_id: None, reason, value: 1.0 };
+        learn::record(db, &tap, now).await?;
+    }
+    db::set_dismissed(db, cluster_id, true).await
 }
 
 async fn story_action(mut req: Request, env: &Env, id: &str, action: &str) -> Result<Response> {
@@ -169,11 +203,24 @@ async fn story_action(mut req: Request, env: &Env, id: &str, action: &str) -> Re
     let now = ingest::now();
     let before: Vec<i64> = db::current_slots(&db).await?.into_iter().map(|s| s.cluster_id).collect();
     let form = req.form_data().await?;
+    let mut pressed = None;
     match action {
         "read" => db::set_read(&db, cluster_id, true, now).await?,
         "unread" => db::set_read(&db, cluster_id, false, now).await?,
         "save" => db::set_saved(&db, cluster_id, true, now).await?,
         "unsave" => db::set_saved(&db, cluster_id, false, now).await?,
+        "feedback" => match feedback_tap(&form, cluster_id) {
+            Some(tap) => pressed = Some(learn::record(&db, &tap, now).await?),
+            None => return Response::error("unknown reason", 400),
+        },
+        "dismiss" => dismiss(&db, &form, cluster_id, now).await?,
+        "dwell" => {
+            let ms = form.get_field("ms").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+            let closed = form.get_field("closed").as_deref() == Some("1");
+            let d = learn::Dwell { ms: ms.clamp(0, 6 * 3_600_000), page_closed: closed };
+            learn::dwell(&db, cluster_id, &d, now).await?;
+            return Response::empty().map(|r| r.with_status(204));
+        }
         _ => return not_found(),
     }
     let replace = req.headers().get("X-Card")?.as_deref() == Some("replace");
@@ -181,6 +228,12 @@ async fn story_action(mut req: Request, env: &Env, id: &str, action: &str) -> Re
         if replace {
             let html = pages::replacements(&db, &before).await?;
             return Response::from_html(html);
+        }
+        if let Some(on) = pressed {
+            if before.contains(&cluster_id) {
+                ranking::reallocate(&db, now).await?;
+            }
+            return Response::ok(if on { "on" } else { "off" });
         }
         return Response::empty().map(|r| r.with_status(204));
     }
@@ -263,9 +316,33 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 None => not_found(),
             }
         })
+        .get_async("/settings/learning", |req, ctx| async move {
+            or_500(pages::learning(req, &ctx.env).await, "learning", "loading what was learned")
+        })
+        .post_async("/settings/learning/:action", |req, ctx| async move {
+            let action = ctx.param("action").cloned().unwrap_or_default();
+            or_500(pages::learning_action(req, &ctx.env, &action).await, "learning", "updating weights")
+        })
+        .post_async("/settings/writers/:id", |req, ctx| async move {
+            match ctx.param("id").and_then(|v| v.parse::<i64>().ok()) {
+                Some(id) => or_500(pages::set_writer(req, &ctx.env, id).await, "writers", "saving the writer"),
+                None => not_found(),
+            }
+        })
+        .get_async("/onboarding", |_, ctx| async move {
+            or_500(pages::onboarding(&ctx.env).await, "calibrate", "picking stories")
+        })
         .or_else_any_method("/*path", |_, _| not_found())
         .run(req, env)
         .await
+}
+
+async fn rebuild_profiles(env: &Env) -> Result<usize> {
+    let db = db::db(env)?;
+    let now = ingest::now();
+    let built = learn::rebuild_profiles(&db, now).await?;
+    ranking::ensure_profiles(env, &db, now).await?;
+    Ok(built)
 }
 
 #[event(scheduled)]
@@ -278,6 +355,10 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
         match enrich::enqueue_rechecks(&env).await {
             Ok(n) => console_log!("cron: enqueued {n} rechecks"),
             Err(e) => console_error!("cron: recheck enqueue failed: {e}"),
+        }
+        match rebuild_profiles(&env).await {
+            Ok(n) => console_log!("cron: rebuilt {n} learned profiles"),
+            Err(e) => console_error!("cron: profile rebuild failed: {e}"),
         }
         return;
     }

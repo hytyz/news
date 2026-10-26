@@ -200,3 +200,83 @@ pub async fn eval(req: Request, env: &Env) -> Result<Response> {
         misses: &misses,
     }))
 }
+
+const WEIGHTS_SHOWN: i64 = 300;
+const WRITERS_SHOWN: i64 = 100;
+const ONBOARDING_WINDOW_SECS: i64 = 7 * 86_400;
+
+pub async fn learning(req: Request, env: &Env) -> Result<Response> {
+    let db = db::db(env)?;
+    let url = req.url()?;
+    let param = |k: &str| url.query_pairs().find(|(key, _)| key == k).map(|(_, v)| v.trim().to_string()).unwrap_or_default();
+    let q = param("q");
+    let notice = param("done");
+    let notice = match notice.as_str() {
+        "import" => Some("labels imported as calibration ratings"),
+        "reset" => Some("weights recomputed from the full feedback log"),
+        _ => None,
+    };
+    let weights = db::weight_views(&db, WEIGHTS_SHOWN).await?;
+    let writers = db::writers(&db, &q, WRITERS_SHOWN).await?;
+    let counts = db::feedback_counts(&db).await?;
+    let pending = db::labels_to_import(&db)
+        .await?
+        .iter()
+        .filter(|l| news_core::feedback::from_label(l.importance, l.category == NO_CATEGORY).is_some())
+        .count();
+    let (explicit, implicit, onboarding) = counts.map_or((0, 0, 0), |c| (c.explicit, c.implicit, c.onboarding));
+    Response::from_html(ui::learning_page(&ui::LearningView {
+        weights: &weights,
+        writers: &writers,
+        q: &q,
+        explicit,
+        implicit,
+        onboarding,
+        labels_pending: pending,
+        notice,
+    }))
+}
+
+pub async fn set_writer(mut req: Request, env: &Env, author_id: i64) -> Result<Response> {
+    let db = db::db(env)?;
+    let form = req.form_data().await?;
+    let status = field(&form, "status").filter(|s| ["favourite", "neutral", "blocked"].contains(&s.as_str()));
+    let Some(status) = status else {
+        return Response::error("unknown status", 400);
+    };
+    db::set_author_status(&db, author_id, &status).await?;
+    let q = field(&form, "q").unwrap_or_default();
+    let target = format!("/settings/learning?{}", news_core::html::query_string(&[("q", q.as_str())]));
+    Response::redirect_with_status(req.url()?.join(&target)?, 303)
+}
+
+pub async fn learning_action(req: Request, env: &Env, action: &str) -> Result<Response> {
+    let db = db::db(env)?;
+    let now = ingest::now();
+    match action {
+        "import" => {
+            crate::learn::import_labels(&db, now).await?;
+        }
+        "reset" => {
+            crate::learn::replay_all(&db, now).await?;
+        }
+        _ => return Response::error("not found", 404),
+    }
+    Response::redirect_with_status(req.url()?.join(&format!("/settings/learning?done={action}"))?, 303)
+}
+
+pub async fn onboarding(env: &Env) -> Result<Response> {
+    let db = db::db(env)?;
+    let now = ingest::now();
+    let size: usize = db::setting(&db, "onboarding_size").await?;
+    let candidates: Vec<(i64, String, String)> = db::onboarding_candidates(&db, now - ONBOARDING_WINDOW_SECS)
+        .await?
+        .into_iter()
+        .map(|c| (c.id, c.category, c.content_type))
+        .collect();
+    let ids = news_core::feedback::onboarding_sample(&candidates, size);
+    let rows = db::cards_by_id(&db, &ids).await?;
+    let mut built = cards(&db, &rows, &[]).await?;
+    built.sort_by_key(|c| ids.iter().position(|id| *id == c.id));
+    Response::from_html(ui::onboarding_page(&built, now))
+}

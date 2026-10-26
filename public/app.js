@@ -44,12 +44,60 @@
 			});
 	});
 
+	document.addEventListener('submit', function (e) {
+		var form = e.target;
+		if (!form.hasAttribute('data-toggle')) return;
+		e.preventDefault();
+		var btn = form.querySelector('button');
+		if (btn) btn.disabled = true;
+		fetch(form.action, { method: 'POST', body: new FormData(form), headers: { 'X-Requested-With': 'fetch' } })
+			.then(function (r) {
+				if (!r.ok) throw new Error(r.status);
+				return r.text();
+			})
+			.then(function (state) {
+				if (btn) btn.setAttribute('aria-pressed', state.trim() === 'on' ? 'true' : 'false');
+			})
+			.catch(function () {
+				form.submit();
+			})
+			.finally(function () {
+				if (btn) btn.disabled = false;
+			});
+	});
+
 	document.addEventListener('click', function (e) {
 		var closer = e.target.closest('[data-close]');
 		if (!closer) return;
 		var dialog = closer.closest('dialog');
 		if (dialog) dialog.close();
 	});
+
+	var dwellTarget = document.querySelector('[data-dwell]');
+	if (dwellTarget && navigator.sendBeacon) {
+		var visibleMs = 0;
+		var shownAt = document.visibilityState === 'visible' ? Date.now() : 0;
+		var report = function (closed) {
+			if (shownAt) {
+				visibleMs += Date.now() - shownAt;
+				shownAt = 0;
+			}
+			var data = new FormData();
+			data.append('ms', String(visibleMs));
+			data.append('closed', closed ? '1' : '0');
+			navigator.sendBeacon(dwellTarget.getAttribute('data-dwell'), data);
+		};
+		document.addEventListener('visibilitychange', function () {
+			if (document.visibilityState === 'hidden') {
+				report(false);
+			} else {
+				shownAt = Date.now();
+			}
+		});
+		window.addEventListener('pagehide', function () {
+			report(true);
+		});
+	}
 
 	document.addEventListener('click', function (e) {
 		var opener = e.target.closest('[data-open]');

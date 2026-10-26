@@ -1654,3 +1654,331 @@ pub async fn weights(db: &D1Database) -> Result<news_core::feedback::Weights> {
         })
         .collect())
 }
+
+pub struct SnapshotRow {
+    pub subtopic: Option<String>,
+    pub category: Option<String>,
+    pub content_types: Option<String>,
+    pub centroid: Option<Vec<u8>>,
+    pub source_ids: Vec<i64>,
+    pub author_ids: Vec<i64>,
+}
+
+pub async fn snapshot(db: &D1Database, cluster_id: i64, article_id: Option<i64>) -> Result<Option<SnapshotRow>> {
+    let article = article_id.map_or(JsValue::NULL, int);
+    let rows = db
+        .prepare(
+            "SELECT c.subtopic, c.category, c.content_types, c.centroid,
+                    json_group_array(DISTINCT a.source_id),
+                    json_group_array(DISTINCT a.author_id) FILTER (WHERE a.author_id IS NOT NULL)
+             FROM clusters c JOIN articles a ON a.cluster_id = c.id
+             WHERE c.id = ?1 AND (?2 IS NULL OR a.id = ?2)
+             GROUP BY c.id",
+        )
+        .bind(&[int(cluster_id), article])?
+        .raw_js_value()
+        .await?;
+    Ok(rows.first().and_then(|row| {
+        let row = row_array(row)?;
+        Some(SnapshotRow {
+            subtopic: row.get(0).as_string(),
+            category: row.get(1).as_string(),
+            content_types: row.get(2).as_string(),
+            centroid: bytes_of(&row.get(3)),
+            source_ids: id_list(row.get(4).as_string()),
+            author_ids: id_list(row.get(5).as_string()),
+        })
+    }))
+}
+
+pub struct NewFeedback<'a> {
+    pub cluster_id: Option<i64>,
+    pub article_id: Option<i64>,
+    pub kind: &'a str,
+    pub reason: &'a str,
+    pub value: f64,
+    pub undo: bool,
+    pub snapshot: &'a SnapshotRow,
+    pub now: i64,
+}
+
+fn feedback_insert(db: &D1Database, f: &NewFeedback<'_>) -> Result<worker::D1PreparedStatement> {
+    let ids = |v: &[i64]| serde_json::to_string(v).unwrap_or_else(|_| "[]".into());
+    db.prepare(
+        "INSERT INTO feedback (cluster_id, article_id, kind, reason, value, undo, subtopic, category,
+                               source_ids, author_ids, content_types, centroid, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+    )
+    .bind(&[
+        f.cluster_id.map_or(JsValue::NULL, int),
+        f.article_id.map_or(JsValue::NULL, int),
+        text(f.kind),
+        text(f.reason),
+        JsValue::from_f64(f.value),
+        int(i64::from(f.undo)),
+        opt_text(f.snapshot.subtopic.as_deref()),
+        opt_text(f.snapshot.category.as_deref()),
+        text(&ids(&f.snapshot.source_ids)),
+        text(&ids(&f.snapshot.author_ids)),
+        opt_text(f.snapshot.content_types.as_deref()),
+        f.snapshot.centroid.as_deref().map_or(JsValue::NULL, blob),
+        int(f.now),
+    ])
+}
+
+pub async fn insert_feedback(db: &D1Database, rows: &[NewFeedback<'_>]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let stmts = rows.iter().map(|f| feedback_insert(db, f)).collect::<Result<Vec<_>>>()?;
+    db.batch(stmts).await.map(|_| ())
+}
+
+pub struct FeedbackRow {
+    pub cluster_id: Option<i64>,
+    pub article_id: Option<i64>,
+    pub kind: String,
+    pub reason: String,
+    pub value: f64,
+    pub undo: bool,
+    pub subtopic: Option<String>,
+    pub category: Option<String>,
+    pub source_ids: Vec<i64>,
+    pub author_ids: Vec<i64>,
+    pub centroid: Option<Vec<u8>>,
+    pub created_at: i64,
+}
+
+pub async fn feedback(db: &D1Database, cluster_id: Option<i64>, with_centroid: bool) -> Result<Vec<FeedbackRow>> {
+    let rows = db
+        .prepare(
+            "SELECT cluster_id, article_id, kind, reason, value, undo, subtopic, category, source_ids, author_ids,
+                    CASE WHEN ?2 THEN centroid END, created_at
+             FROM feedback WHERE ?1 IS NULL OR cluster_id = ?1 ORDER BY id",
+        )
+        .bind(&[cluster_id.map_or(JsValue::NULL, int), int(i64::from(with_centroid))])?
+        .raw_js_value()
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let row = row_array(row)?;
+            let num = |i: u32| row.get(i).as_f64();
+            Some(FeedbackRow {
+                cluster_id: num(0).map(|v| v as i64),
+                article_id: num(1).map(|v| v as i64),
+                kind: row.get(2).as_string()?,
+                reason: row.get(3).as_string()?,
+                value: num(4)?,
+                undo: num(5)? != 0.0,
+                subtopic: row.get(6).as_string(),
+                category: row.get(7).as_string(),
+                source_ids: id_list(row.get(8).as_string()),
+                author_ids: id_list(row.get(9).as_string()),
+                centroid: bytes_of(&row.get(10)),
+                created_at: num(11)? as i64,
+            })
+        })
+        .collect())
+}
+
+fn weight_upsert(db: &D1Database, e: &news_core::feedback::Entity, w: &news_core::feedback::Weight, now: i64) -> Result<worker::D1PreparedStatement> {
+    db.prepare(
+        "INSERT INTO weights (entity_type, entity_id, weight, n_obs, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (entity_type, entity_id) DO UPDATE SET weight = excluded.weight, n_obs = excluded.n_obs,
+             updated_at = excluded.updated_at",
+    )
+    .bind(&[text(e.kind()), text(&e.id()), JsValue::from_f64(w.weight), int(w.n_obs), int(now)])
+}
+
+pub async fn upsert_weights(db: &D1Database, rows: &[(news_core::feedback::Entity, news_core::feedback::Weight)], now: i64) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let stmts = rows.iter().map(|(e, w)| weight_upsert(db, e, w, now)).collect::<Result<Vec<_>>>()?;
+    db.batch(stmts).await.map(|_| ())
+}
+
+pub async fn replace_weights(db: &D1Database, all: &news_core::feedback::Weights, now: i64) -> Result<()> {
+    let clear = db.prepare("DELETE FROM weights");
+    let inserts = all.iter().map(|(e, w)| weight_upsert(db, e, w, now)).collect::<Result<Vec<_>>>()?;
+    db.batch(std::iter::once(clear).chain(inserts).collect()).await.map(|_| ())
+}
+
+pub async fn set_dismissed(db: &D1Database, cluster_id: i64, dismissed: bool) -> Result<()> {
+    db.prepare(
+        "UPDATE clusters SET status = CASE
+             WHEN ?2 AND status IN ('candidate', 'on_page') THEN 'dismissed'
+             WHEN NOT ?2 AND status = 'dismissed' THEN 'candidate'
+             ELSE status END
+         WHERE id = ?1",
+    )
+    .bind(&[int(cluster_id), int(i64::from(dismissed))])?
+    .run()
+    .await
+    .map(|_| ())
+}
+
+#[derive(Deserialize)]
+pub struct DwellState {
+    pub implicit_done: i64,
+    pub words: i64,
+}
+
+pub async fn dwell_state(db: &D1Database, cluster_id: i64) -> Result<Option<DwellState>> {
+    db.prepare(
+        "SELECT COALESCE((SELECT implicit_done FROM reading WHERE cluster_id = ?1), 0) AS implicit_done,
+                COALESCE(MAX(length(a.content_text)), 0) / 6 AS words
+         FROM articles a WHERE a.cluster_id = ?1",
+    )
+    .bind(&[int(cluster_id)])?
+    .first(None)
+    .await
+}
+
+pub async fn record_dwell(db: &D1Database, cluster_id: i64, dwell_ms: i64, implicit_done: bool) -> Result<()> {
+    db.prepare(
+        "INSERT INTO reading (cluster_id, dwell_ms, implicit_done) VALUES (?1, ?2, ?3)
+         ON CONFLICT (cluster_id) DO UPDATE SET dwell_ms = MAX(COALESCE(dwell_ms, 0), excluded.dwell_ms),
+             implicit_done = MAX(implicit_done, excluded.implicit_done)",
+    )
+    .bind(&[int(cluster_id), int(dwell_ms), int(i64::from(implicit_done))])?
+    .run()
+    .await
+    .map(|_| ())
+}
+
+pub async fn replace_learned_profiles(db: &D1Database, built: &[(String, &'static str, Vec<u8>, i64)], now: i64) -> Result<()> {
+    let clear = db.prepare("DELETE FROM profiles WHERE ratings > 0 OR kind = 'disliked'");
+    let inserts = built
+        .iter()
+        .map(|(category, kind, vector, ratings)| {
+            db.prepare(
+                "INSERT INTO profiles (category, kind, vector, ratings, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (category, kind) DO UPDATE SET vector = excluded.vector, ratings = excluded.ratings,
+                     updated_at = excluded.updated_at",
+            )
+            .bind(&[text(category), text(kind), blob(vector), int(*ratings), int(now)])
+        })
+        .collect::<Result<Vec<_>>>()?;
+    db.batch(std::iter::once(clear).chain(inserts).collect()).await.map(|_| ())
+}
+
+#[derive(Deserialize)]
+pub struct LabelImport {
+    pub article_id: i64,
+    pub cluster_id: i64,
+    pub category: String,
+    pub importance: i64,
+}
+
+pub async fn labels_to_import(db: &D1Database) -> Result<Vec<LabelImport>> {
+    db.prepare(
+        "SELECT l.article_id, a.cluster_id, l.category, l.importance
+         FROM labels l JOIN articles a ON a.id = l.article_id
+         WHERE l.category IS NOT NULL AND l.importance IS NOT NULL AND a.cluster_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.kind = 'onboarding' AND f.article_id = l.article_id)
+         ORDER BY l.labelled_at",
+    )
+    .all()
+    .await?
+    .results()
+}
+
+#[derive(Deserialize)]
+pub struct WeightView {
+    pub entity_type: String,
+    pub entity_id: String,
+    pub name: Option<String>,
+    pub weight: f64,
+    pub n_obs: i64,
+}
+
+pub async fn weight_views(db: &D1Database, limit: i64) -> Result<Vec<WeightView>> {
+    db.prepare(
+        "SELECT w.entity_type, w.entity_id, COALESCE(s.name, au.display_name, g.name) AS name, w.weight, w.n_obs
+         FROM weights w
+         LEFT JOIN sources s ON w.entity_type = 'source' AND s.id = CAST(w.entity_id AS INTEGER)
+         LEFT JOIN authors au ON w.entity_type = 'author' AND au.id = CAST(w.entity_id AS INTEGER)
+         LEFT JOIN categories g ON w.entity_type IN ('category', 'importance_bias', 'content_type_bias') AND g.slug = w.entity_id
+         ORDER BY w.entity_type, ABS(w.weight) DESC
+         LIMIT ?1",
+    )
+    .bind(&[int(limit)])?
+    .all()
+    .await?
+    .results()
+}
+
+#[derive(Deserialize)]
+pub struct FeedbackCounts {
+    pub explicit: i64,
+    pub implicit: i64,
+    pub onboarding: i64,
+}
+
+pub async fn feedback_counts(db: &D1Database) -> Result<Option<FeedbackCounts>> {
+    db.prepare(
+        "SELECT COALESCE(SUM(kind = 'explicit'), 0) AS explicit, COALESCE(SUM(kind = 'implicit'), 0) AS implicit,
+                COALESCE(SUM(kind = 'onboarding'), 0) AS onboarding
+         FROM feedback WHERE undo = 0",
+    )
+    .first(None)
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct Writer {
+    pub id: i64,
+    pub display_name: String,
+    pub status: String,
+    pub weight: Option<f64>,
+    pub articles: i64,
+}
+
+pub async fn writers(db: &D1Database, q: &str, limit: i64) -> Result<Vec<Writer>> {
+    db.prepare(
+        "SELECT au.id, au.display_name, au.status, w.weight,
+                (SELECT COUNT(*) FROM articles a WHERE a.author_id = au.id) AS articles
+         FROM authors au
+         LEFT JOIN weights w ON w.entity_type = 'author' AND w.entity_id = CAST(au.id AS TEXT)
+         WHERE CASE WHEN ?1 = '' THEN au.status != 'neutral' OR w.n_obs > 0
+                    ELSE au.display_name LIKE '%' || ?1 || '%' END
+         ORDER BY au.status = 'neutral', au.display_name
+         LIMIT ?2",
+    )
+    .bind(&[text(q), int(limit)])?
+    .all()
+    .await?
+    .results()
+}
+
+pub async fn set_author_status(db: &D1Database, author_id: i64, status: &str) -> Result<()> {
+    db.prepare("UPDATE authors SET status = ?2 WHERE id = ?1")
+        .bind(&[int(author_id), text(status)])?
+        .run()
+        .await
+        .map(|_| ())
+}
+
+#[derive(Deserialize)]
+pub struct OnboardingCandidate {
+    pub id: i64,
+    pub category: String,
+    pub content_type: String,
+}
+
+pub async fn onboarding_candidates(db: &D1Database, since: i64) -> Result<Vec<OnboardingCandidate>> {
+    db.prepare(
+        "SELECT c.id, c.category, COALESCE(json_extract(c.content_types, '$[0]'), 'report') AS content_type
+         FROM clusters c
+         WHERE c.category IS NOT NULL AND c.first_seen >= ?1
+           AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.cluster_id = c.id AND f.kind = 'onboarding')
+         ORDER BY c.id DESC
+         LIMIT 2000",
+    )
+    .bind(&[int(since)])?
+    .all()
+    .await?
+    .results()
+}

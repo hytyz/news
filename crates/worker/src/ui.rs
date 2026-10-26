@@ -1,4 +1,5 @@
 use news_core::extract::snippet;
+use news_core::feedback::{Kind, Reason, DISMISS_REASONS, SOURCE_REASONS, STORY_REASONS};
 use news_core::html::{escape, query_string};
 use news_core::labels::{source_labels, story_labels, Label, SourceFlags};
 use news_core::timefmt::relative;
@@ -109,6 +110,60 @@ fn action_form(id: i64, action: &str, label: &str, next: &str, card: Option<&str
     let data = card.map(|c| format!(r#" data-card="{c}""#)).unwrap_or_default();
     format!(
         r#"<form method="post" action="/story/{id}/{action}"{data}><input type="hidden" name="next" value="{next}" /><button type="submit" class="btn btn-small">{label}</button></form>"#,
+        next = escape(next),
+    )
+}
+
+pub type Taps = [(Reason, Option<i64>)];
+
+fn chip(cluster_id: i64, reason: Reason, article_id: Option<i64>, kind: Kind, on: bool, next: &str) -> String {
+    let article = article_id
+        .map(|a| format!(r#"<input type="hidden" name="article" value="{a}" />"#))
+        .unwrap_or_default();
+    format!(
+        r#"<form method="post" action="/story/{cluster_id}/feedback" data-toggle><input type="hidden" name="reason" value="{slug}" /><input type="hidden" name="kind" value="{kind}" />{article}<input type="hidden" name="next" value="{next}" /><button type="submit" class="btn btn-small chip-toggle" aria-pressed="{on}">{label}</button></form>"#,
+        slug = reason.slug(),
+        kind = kind.slug(),
+        next = escape(next),
+        label = reason.label(),
+    )
+}
+
+pub fn chips(cluster_id: i64, reasons: &[Reason], article_id: Option<i64>, kind: Kind, active: &Taps, next: &str) -> String {
+    let items: String = reasons
+        .iter()
+        .map(|r| chip(cluster_id, *r, article_id, kind, active.contains(&(*r, article_id)), next))
+        .collect();
+    format!(r#"<div class="chips">{items}</div>"#)
+}
+
+fn source_reasons(s: &Story) -> Vec<Reason> {
+    SOURCE_REASONS.iter().copied().filter(|r| *r != Reason::GreatWriter || s.author_name.is_some()).collect()
+}
+
+fn source_chips(cluster_id: i64, s: &Story, active: &Taps, next: &str) -> String {
+    format!(
+        r#"<div class="source-rate"><span class="empty">rate {}</span>{}</div>"#,
+        escape(&s.source_name),
+        chips(cluster_id, &source_reasons(s), Some(s.id), Kind::Explicit, active, next)
+    )
+}
+
+fn dismiss_dialog(id: i64, next: &str, behaviour: &str) -> String {
+    let boxes: String = DISMISS_REASONS
+        .iter()
+        .map(|r| format!(r#"<label class="check"><input type="checkbox" name="reason" value="{}" /> {}</label>"#, r.slug(), r.label()))
+        .collect();
+    format!(
+        r#"<button type="button" class="btn btn-small" data-open="dismiss-{id}" aria-label="dismiss">×</button>
+<dialog id="dismiss-{id}" class="dialog">
+	<h2>not for me</h2>
+	<form method="post" action="/story/{id}/dismiss" data-card="{behaviour}" class="dismiss-form">
+		<input type="hidden" name="next" value="{next}" />
+		<div class="checks">{boxes}</div>
+		<div class="dialog-actions"><button type="button" class="btn btn-small" data-close>cancel</button><button type="submit" class="btn btn-small">dismiss</button></div>
+	</form>
+</dialog>"#,
         next = escape(next),
     )
 }
@@ -238,6 +293,11 @@ fn list_card(card: &Card, now: i64, next: &str, mode: ListMode) -> String {
         (ListMode::Ten, Some(json)) => why_html(card.id, json),
         _ => String::new(),
     };
+    let dismiss = match mode {
+        ListMode::Ten => dismiss_dialog(card.id, next, "replace"),
+        ListMode::Latest => dismiss_dialog(card.id, next, "remove"),
+        ListMode::Archive => String::new(),
+    };
     format!(
         r#"<article class="card" data-cluster="{id}">
 	<div class="card-head">
@@ -246,7 +306,7 @@ fn list_card(card: &Card, now: i64, next: &str, mode: ListMode) -> String {
 	</div>
 	<h2><a href="/story/{id}">{title}</a></h2>
 	{lead}
-	<div class="card-foot"><div class="labels">{chip}{updated}{state}{labels}</div><div class="card-actions">{why}{read}</div></div>
+	<div class="card-foot"><div class="labels">{chip}{updated}{state}{labels}</div><div class="card-actions">{why}{read}{dismiss}</div></div>
 </article>"#,
         id = card.id,
         sources = escape(&card.sources),
@@ -476,10 +536,11 @@ pub fn story_page(
     lead: &Story,
     others: &[&Story],
     combined: &Combined<'_>,
+    active: &Taps,
     now: i64,
 ) -> String {
     let next = format!("/story/{cluster_id}");
-    let rate = |_: &Story| String::new();
+    let rate = |s: &Story| source_chips(cluster_id, s, active, &next);
     let read = if lead.is_read != 0 {
         action_form(cluster_id, "unread", "mark unread", &next, None)
     } else {
@@ -549,12 +610,13 @@ pub fn story_page(
         }
     };
     let body = format!(
-        r#"<section class="page-story">
+        r#"<section class="page-story" data-dwell="/story/{cluster_id}/dwell">
 	<div class="story-main">
 		<p class="card-source">{meta}</p>
 		<h1>{title}</h1>
 		<div class="labels">{chip}{updated}{state}{labels}</div>
 		{main}
+		<section class="rate"><h2>how was this?</h2>{story_chips}</section>
 		{sources_html}
 	</div>
 	<aside class="story-actions">
@@ -566,6 +628,7 @@ pub fn story_page(
 </section>"#,
         state = state_pills(lead.is_read != 0, lead.saved != 0, removed),
         labels = labels_html(&lead_labels),
+        story_chips = chips(cluster_id, &STORY_REASONS, None, Kind::Explicit, active, &next),
     );
     layout(&lead.title, Screen::Other, &body)
 }
@@ -942,4 +1005,162 @@ pub fn usage_section(rows: &[crate::db::UsageRow]) -> String {
 		<tbody>{trs}</tbody>
 	</table></div>"#
     )
+}
+
+pub struct LearningView<'a> {
+    pub weights: &'a [crate::db::WeightView],
+    pub writers: &'a [crate::db::Writer],
+    pub q: &'a str,
+    pub explicit: i64,
+    pub implicit: i64,
+    pub onboarding: i64,
+    pub labels_pending: usize,
+    pub notice: Option<&'a str>,
+}
+
+fn weight_rows(weights: &[crate::db::WeightView]) -> String {
+    if weights.is_empty() {
+        return r#"<p class="empty">nothing learned yet</p>"#.to_string();
+    }
+    let rows: String = weights
+        .iter()
+        .map(|w| {
+            let kind = w.entity_type.replace('_', " ");
+            let name = w.name.clone().unwrap_or_else(|| w.entity_id.clone());
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{:+.2}</td><td>{}</td></tr>",
+                escape(&kind),
+                escape(&name),
+                w.weight,
+                w.n_obs
+            )
+        })
+        .collect();
+    format!(
+        r#"<div class="table-wrap"><table class="data-table">
+	<thead><tr><th>kind</th><th>what</th><th>weight</th><th>ratings</th></tr></thead>
+	<tbody>{rows}</tbody>
+</table></div>"#
+    )
+}
+
+fn writer_button(id: i64, status: &str, label: &str, current: &str, q: &str) -> String {
+    if status == current {
+        return format!(r#"<button type="button" class="btn btn-small active" disabled>{label}</button>"#);
+    }
+    format!(
+        r#"<form method="post" action="/settings/writers/{id}"><input type="hidden" name="status" value="{status}" /><input type="hidden" name="q" value="{q}" /><button type="submit" class="btn btn-small">{label}</button></form>"#,
+        q = escape(q),
+    )
+}
+
+fn writer_rows(writers: &[crate::db::Writer], q: &str) -> String {
+    if writers.is_empty() {
+        return r#"<p class="empty">no writers rated, favourited or blacklisted yet</p>"#.to_string();
+    }
+    let rows: String = writers
+        .iter()
+        .map(|w| {
+            format!(
+                r#"<tr><td>{name}</td><td>{articles}</td><td>{weight}</td><td><div class="card-actions">{fav}{neutral}{block}</div></td></tr>"#,
+                name = escape(&w.display_name),
+                articles = w.articles,
+                weight = w.weight.map(|x| format!("{x:+.2}")).unwrap_or_default(),
+                fav = writer_button(w.id, "favourite", "favourite", &w.status, q),
+                neutral = writer_button(w.id, "neutral", "neutral", &w.status, q),
+                block = writer_button(w.id, "blocked", "blacklist", &w.status, q),
+            )
+        })
+        .collect();
+    format!(
+        r#"<div class="table-wrap"><table class="data-table">
+	<thead><tr><th>writer</th><th>articles</th><th>weight</th><th></th></tr></thead>
+	<tbody>{rows}</tbody>
+</table></div>"#
+    )
+}
+
+pub fn learning_page(v: &LearningView<'_>) -> String {
+    let notice = v.notice.map(|n| format!(r#"<div class="notice"><p>{}</p></div>"#, escape(n))).unwrap_or_default();
+    let import = if v.labels_pending > 0 {
+        format!(
+            r#"<form method="post" action="/settings/learning/import"><button type="submit" class="btn btn-small">import {} labels as ratings</button></form>"#,
+            v.labels_pending
+        )
+    } else {
+        String::new()
+    };
+    let body = format!(
+        r#"<section class="page-settings">
+	<h1>learning</h1>
+	{notice}
+	<p>{explicit} ratings, {onboarding} calibration ratings, {implicit} reading signals · <a href="/onboarding">calibrate</a></p>
+	<div class="card-actions">{import}<form method="post" action="/settings/learning/reset"><button type="submit" class="btn btn-small">recompute from the log</button></form></div>
+	<h2>writers</h2>
+	<form class="archive-form" method="get" action="/settings/learning">
+		<div class="search">
+			<input type="text" name="q" value="{q}" placeholder="find a writer" aria-label="Find a writer" />
+			<button type="submit" class="btn">find</button>
+		</div>
+	</form>
+	{writers}
+	<h2>learned weights</h2>
+	{weights}
+</section>"#,
+        explicit = v.explicit,
+        onboarding = v.onboarding,
+        implicit = v.implicit,
+        q = escape(v.q),
+        writers = writer_rows(v.writers, v.q),
+        weights = weight_rows(v.weights),
+    );
+    layout("learning", Screen::Settings, &body)
+}
+
+pub fn onboarding_page(items: &[Card], now: i64) -> String {
+    let cards: String = if items.is_empty() {
+        r#"<div class="card"><p class="empty">nothing left to calibrate from the past week</p></div>"#.to_string()
+    } else {
+        items
+            .iter()
+            .map(|c| {
+                let lead = c
+                    .lead
+                    .as_deref()
+                    .map(|l| format!(r#"<p class="card-preview clamp-3">{}</p>"#, escape(&snippet(l, 400))))
+                    .unwrap_or_default();
+                let chip = c
+                    .category
+                    .as_deref()
+                    .map(|x| format!(r#"<span class="pill chip">{}</span>"#, escape(x)))
+                    .unwrap_or_default();
+                format!(
+                    r#"<article class="card">
+	<div class="card-head">
+		<span class="card-source">{sources}</span>
+		<span class="time">{ago}</span>
+	</div>
+	<h2><a href="/story/{id}" target="_blank" rel="noopener">{title}</a></h2>
+	{lead}
+	<div class="labels">{chip}{labels}</div>
+	{chips}
+</article>"#,
+                    id = c.id,
+                    sources = escape(&c.sources),
+                    ago = relative(c.latest_at, now),
+                    title = escape(&c.title),
+                    labels = labels_html(&c.labels),
+                    chips = chips(c.id, &STORY_REASONS, None, Kind::Onboarding, &[], "/onboarding"),
+                )
+            })
+            .collect()
+    };
+    let body = format!(
+        r#"<section class="page-ten">
+	<h1>calibrate</h1>
+	<p>rate as many as you like; each tap only adjusts weights, nothing is hidden or archived. tap again to undo. reload for more.</p>
+	<div class="cards">{cards}</div>
+</section>"#
+    );
+    layout("calibrate", Screen::Settings, &body)
 }
