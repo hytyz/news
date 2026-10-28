@@ -83,6 +83,7 @@ pub enum Violation {
     QuoteSourceNotCited(String, String),
     QuoteNotVerbatim(String, String),
     InlineQuoteNotFound(String, String),
+    HeadlineQuoteNotFound(String),
     UnknownPrimary(String),
 }
 
@@ -102,6 +103,7 @@ impl std::fmt::Display for Violation {
             Violation::QuoteSourceNotCited(id, s) => write!(f, "a quote in {id} is attributed to {s}, which that segment does not cite"),
             Violation::QuoteNotVerbatim(s, q) => write!(f, "quote \"{q}\" does not appear word for word in {s}"),
             Violation::InlineQuoteNotFound(id, q) => write!(f, "segment {id} quotes \"{q}\", which no cited source contains word for word"),
+            Violation::HeadlineQuoteNotFound(q) => write!(f, "the headline quotes \"{q}\", which no source contains word for word"),
             Violation::UnknownPrimary(s) => write!(f, "primary_link {s} was not provided"),
         }
     }
@@ -140,10 +142,34 @@ fn double_quoted(normalized: &str) -> Vec<String> {
         .collect()
 }
 
+fn single_quoted(normalized: &str) -> Vec<String> {
+    let chars: Vec<char> = normalized.chars().collect();
+    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
+    let mut found = Vec::new();
+    let mut open: Option<usize> = None;
+    for (i, c) in chars.iter().enumerate() {
+        if *c != '\'' {
+            continue;
+        }
+        let before = i.checked_sub(1).and_then(|j| chars.get(j));
+        let after = chars.get(i + 1);
+        match open {
+            None if !word(before) && word(after) => open = Some(i),
+            Some(start) if !word(after) && before.is_some_and(|b| !b.is_whitespace()) => {
+                found.push(chars[start + 1..i].iter().collect());
+                open = None;
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 fn inline_quotes(text: &str) -> Vec<String> {
     let normalized = normalize(text);
     double_quoted(&normalized)
         .into_iter()
+        .chain(single_quoted(&normalized))
         .map(|q| quote_core(&q))
         .filter(|q| q.chars().count() >= 2)
         .collect()
@@ -159,6 +185,11 @@ pub fn validate(s: &Synthesis, sources: &[SourceDoc], max_words: usize) -> Vec<V
     let mut v = Vec::new();
     if s.headline.trim().is_empty() {
         v.push(Violation::EmptyHeadline);
+    }
+    for q in inline_quotes(&s.headline) {
+        if !sources.iter().any(|d| contains_quote(&d.text, &q)) {
+            v.push(Violation::HeadlineQuoteNotFound(q));
+        }
     }
     if s.segments.is_empty() {
         v.push(Violation::NoSegments);
@@ -472,16 +503,41 @@ mod tests {
 
     #[test]
     fn inline_quotes_table() {
-        let cases: [(&str, &[&str]); 5] = [
+        let cases: [(&str, &[&str]); 9] = [
             ("no quotes here", &[]),
             ("he said \"we will rebuild\" today", &["we will rebuild"]),
-            ("he said \u{201C}we will rebuild\u{201D} today", &["we will rebuild"]),
-            ("\"one\" and \"two words\"", &["one", "two words"]),
-            ("\"x\" is too short", &[]),
+            ("he said \u{2018}we will rebuild\u{2019} today", &["we will rebuild"]),
+            ("he said 'we will rebuild.' today", &["we will rebuild"]),
+            ("we don't know and it isn't clear", &[]),
+            ("the workers' union and the ministers' office", &[]),
+            ("she said \u{2018}we don\u{2019}t give up\u{2019}", &["we don't give up"]),
+            ("'one' and 'two words'", &["one", "two words"]),
+            ("'x' is too short", &[]),
         ];
         for (text, expected) in cases {
             assert_eq!(inline_quotes(text), expected.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "{text}");
         }
+    }
+
+    #[test]
+    fn single_quoted_fabrication_is_rejected() {
+        let mut s = good();
+        s.segments[0] = fact("g1", "The mayor said \u{2018}we will never surrender\u{2019}.", &["S1"]);
+        s.quotes.clear();
+        assert!(validate(&s, &docs(), 60).contains(&Violation::InlineQuoteNotFound("g1".into(), "we will never surrender".into())));
+
+        let mut s = good();
+        s.segments[0] = fact("g1", "The mayor said \u{2018}we will rebuild\u{2019} on Monday.", &["S1"]);
+        assert_eq!(validate(&s, &docs(), 60), vec![]);
+    }
+
+    #[test]
+    fn headline_quotes_must_come_from_a_source() {
+        let mut s = good();
+        s.headline = "Mayor: \u{2018}we will rebuild\u{2019}".into();
+        assert_eq!(validate(&s, &docs(), 60), vec![]);
+        s.headline = "Mayor: \u{2018}we surrender\u{2019}".into();
+        assert_eq!(validate(&s, &docs(), 60), vec![Violation::HeadlineQuoteNotFound("we surrender".into())]);
     }
 
     #[test]
