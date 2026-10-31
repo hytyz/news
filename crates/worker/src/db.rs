@@ -1982,3 +1982,38 @@ pub async fn onboarding_candidates(db: &D1Database, since: i64) -> Result<Vec<On
     .await?
     .results()
 }
+
+#[derive(Deserialize)]
+pub struct Undetected {
+    pub id: i64,
+    pub title: String,
+    pub text: Option<String>,
+    pub source_language: Option<String>,
+}
+
+pub async fn undetected_languages(db: &D1Database, limit: i64) -> Result<Vec<Undetected>> {
+    db.prepare(
+        "SELECT a.id, a.title, substr(a.content_text, 1, 2000) AS text, s.language AS source_language
+         FROM articles a JOIN sources s ON s.id = a.source_id
+         WHERE a.language IS NULL
+         LIMIT ?1",
+    )
+    .bind(&[int(limit)])?
+    .all()
+    .await?
+    .results()
+}
+
+pub async fn save_languages(db: &D1Database, rows: &[(i64, Option<String>)]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let stmts = rows
+        .iter()
+        .map(|(id, lang)| {
+            db.prepare("UPDATE articles SET language = COALESCE(?2, 'und') WHERE id = ?1")
+                .bind(&[int(*id), opt_text(lang.as_deref())])
+        })
+        .collect::<Result<Vec<_>>>()?;
+    db.batch(stmts).await.map(|_| ())
+}

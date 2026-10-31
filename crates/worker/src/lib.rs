@@ -370,6 +370,11 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
         Ok(n) => console_log!("cron: enqueued {n} backlog pages"),
         Err(e) => console_error!("cron: backlog enqueue failed: {e}"),
     }
+    match enrich::backfill_languages(&env).await {
+        Ok(0) => {}
+        Ok(n) => console_log!("cron: detected language for {n} older articles"),
+        Err(e) => console_error!("cron: language backfill failed: {e}"),
+    }
     if let Err(e) = clustering::run(&env).await {
         console_error!("cron: clustering failed: {e}");
     }

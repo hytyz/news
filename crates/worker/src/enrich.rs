@@ -358,6 +358,22 @@ pub async fn enqueue_rechecks(env: &Env) -> Result<usize> {
     Ok(jobs.len())
 }
 
+const LANGUAGE_BACKFILL_LIMIT: i64 = 200;
+
+pub async fn backfill_languages(env: &Env) -> Result<usize> {
+    let db = db::db(env)?;
+    let rows = db::undetected_languages(&db, LANGUAGE_BACKFILL_LIMIT).await?;
+    let detected: Vec<(i64, Option<String>)> = rows
+        .iter()
+        .map(|r| {
+            let lang = news_core::lang::detect_article(&r.title, r.text.as_deref().unwrap_or(""), r.source_language.as_deref());
+            (r.id, lang)
+        })
+        .collect();
+    db::save_languages(&db, &detected).await?;
+    Ok(detected.len())
+}
+
 pub async fn polite_get(env: &Env, url: &str, accept: &str) -> Result<Option<net::Fetched>> {
     let c = ctx(env).await?;
     let Some((host, path)) = host_and_path(url) else {
