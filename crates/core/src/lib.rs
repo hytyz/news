@@ -18,6 +18,7 @@ pub mod search;
 pub mod slots;
 pub mod synth;
 pub mod timefmt;
+pub mod translate;
 pub mod url;
 pub mod wayback;
 
