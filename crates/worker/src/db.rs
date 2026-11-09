@@ -2017,3 +2017,76 @@ pub async fn save_languages(db: &D1Database, rows: &[(i64, Option<String>)]) -> 
         .collect::<Result<Vec<_>>>()?;
     db.batch(stmts).await.map(|_| ())
 }
+
+pub struct Translation {
+    pub texts: Vec<String>,
+    pub truncated: bool,
+}
+
+pub async fn translation(db: &D1Database, article_id: i64, scope: &str) -> Result<Option<Translation>> {
+    #[derive(Deserialize)]
+    struct Row {
+        texts_json: String,
+        truncated: i64,
+    }
+    let row: Option<Row> = db
+        .prepare("SELECT texts_json, truncated FROM translations WHERE article_id = ?1 AND scope = ?2")
+        .bind(&[int(article_id), text(scope)])?
+        .first(None)
+        .await?;
+    Ok(row.and_then(|r| {
+        let texts = serde_json::from_str(&r.texts_json).ok()?;
+        Some(Translation { texts, truncated: r.truncated != 0 })
+    }))
+}
+
+pub async fn save_translation(db: &D1Database, article_id: i64, scope: &str, t: &Translation, model: &str, now: i64) -> Result<()> {
+    let json = serde_json::to_string(&t.texts).map_err(|e| Error::RustError(e.to_string()))?;
+    db.prepare(
+        "INSERT INTO translations (article_id, scope, language, texts_json, truncated, model, created_at)
+         VALUES (?1, ?2, 'en', ?3, ?4, ?5, ?6)
+         ON CONFLICT (article_id, scope) DO UPDATE SET texts_json = excluded.texts_json, truncated = excluded.truncated,
+             model = excluded.model, created_at = excluded.created_at",
+    )
+    .bind(&[int(article_id), text(scope), text(&json), int(i64::from(t.truncated)), text(model), int(now)])?
+    .run()
+    .await
+    .map(|_| ())
+}
+
+pub async fn save_synthesis_translation(db: &D1Database, cluster_id: i64, version: i64, json: &str) -> Result<()> {
+    db.prepare("UPDATE syntheses SET translation_json = ?3 WHERE cluster_id = ?1 AND version = ?2")
+        .bind(&[int(cluster_id), int(version), text(json)])?
+        .run()
+        .await
+        .map(|_| ())
+}
+
+#[derive(Deserialize)]
+pub struct TitleToTranslate {
+    pub id: i64,
+    pub title: String,
+    pub lead: Option<String>,
+    pub language: Option<String>,
+}
+
+pub async fn slotted_lead_titles(db: &D1Database) -> Result<Vec<TitleToTranslate>> {
+    db.prepare(
+        "SELECT a.id, a.title, substr(a.content_text, 1, 400) AS lead, a.language
+         FROM slots s JOIN articles a ON a.cluster_id = s.cluster_id
+         WHERE a.language IS NOT NULL AND a.language NOT IN ('en', 'und')
+           AND NOT EXISTS (SELECT 1 FROM translations t WHERE t.article_id = a.id AND t.scope = 'title')",
+    )
+    .all()
+    .await?
+    .results()
+}
+
+pub async fn article_cluster(db: &D1Database, article_id: i64) -> Result<Option<i64>> {
+    let v: Option<Option<i64>> = db
+        .prepare("SELECT cluster_id FROM articles WHERE id = ?1")
+        .bind(&[int(article_id)])?
+        .first(Some("cluster_id"))
+        .await?;
+    Ok(v.flatten())
+}

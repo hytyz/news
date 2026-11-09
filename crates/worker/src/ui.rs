@@ -7,7 +7,8 @@ use news_core::timefmt::relative;
 use news_core::synth::Segment;
 use serde_json::Value;
 
-use crate::db::{parse_images, SourceHealth, Story};
+use crate::db::{parse_images, SourceHealth, Story, Translation};
+use news_core::translate::{display, Display};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -517,7 +518,7 @@ fn other_source(s: &Story, now: i64, rate: &str) -> String {
 	{notices}
 	{images}
 	<div class="story-text">{body}</div>
-	<p><a href="{url}" target="_blank" rel="noopener noreferrer">open at {source}</a></p>{rate}
+	<p><a href="{url}" target="_blank" rel="noopener noreferrer">open at {source}</a>{english}</p>{rate}
 </details>"#,
         source = escape(&s.source_name),
         byline = byline(s),
@@ -528,7 +529,34 @@ fn other_source(s: &Story, now: i64, rate: &str) -> String {
         images = images_html(s.id, parse_images(s.images_json.as_deref()).len()),
         body = article_body(s),
         url = escape(&s.url),
+        english = if display(s.language.as_deref()) == Display::AsIs {
+            String::new()
+        } else {
+            format!(r#" · <a href="/source/{}?view=en">read in english</a>"#, s.id)
+        },
     )
+}
+
+pub struct LangView<'a> {
+    pub toggle: Option<(&'static str, &'static str)>,
+    pub lead: Option<&'a Translation>,
+    pub notice: Option<&'static str>,
+}
+
+pub fn translated_body(t: &Translation) -> String {
+    let body: String = t.texts.iter().skip(1).map(|p| format!("<p>{}</p>", escape(p))).collect();
+    let more = if t.truncated {
+        r#"<p class="empty">the translation covers the first part of the article; switch to the original for the rest</p>"#
+    } else {
+        ""
+    };
+    format!("{body}{more}")
+}
+
+pub fn toggle_link(href_base: &str, toggle: Option<(&'static str, &'static str)>) -> String {
+    toggle
+        .map(|(view, label)| format!(r#"<a class="btn btn-small" href="{href_base}?view={view}">{label}</a>"#))
+        .unwrap_or_default()
 }
 
 pub fn story_page(
@@ -536,6 +564,7 @@ pub fn story_page(
     lead: &Story,
     others: &[&Story],
     combined: &Combined<'_>,
+    lang: &LangView<'_>,
     active: &Taps,
     now: i64,
 ) -> String {
@@ -595,13 +624,13 @@ pub fn story_page(
                 format!(r#"<section class="sources"><h2>also covered by {} more</h2>{list}</section>"#, others.len())
             };
             (
-                escape(&lead.title),
+                escape(lang.lead.and_then(|t| t.texts.first()).unwrap_or(&lead.title)),
                 format!("{}{} · {}", escape(&lead.source_name), byline(lead), relative(lead.published_at, now)),
                 format!(
                     r#"{note}{notices}{images}<div class="story-text">{body}</div><p><a href="{url}" target="_blank" rel="noopener noreferrer">continue at {source}</a></p>{lead_rate}"#,
                     notices = notices(lead, now),
                     images = images_html(lead.id, parse_images(lead.images_json.as_deref()).len()),
-                    body = article_body(lead),
+                    body = lang.lead.map_or_else(|| article_body(lead), translated_body),
                     source = escape(&lead.source_name),
                     lead_rate = rate(lead),
                 ),
@@ -615,6 +644,7 @@ pub fn story_page(
 		<p class="card-source">{meta}</p>
 		<h1>{title}</h1>
 		<div class="labels">{chip}{updated}{state}{labels}</div>
+{lang_notice}
 		{main}
 		<section class="rate"><h2>how was this?</h2>{story_chips}</section>
 		{sources_html}
@@ -623,12 +653,15 @@ pub fn story_page(
 		{read}
 		{save}
 		<a class="btn btn-small" href="{url}" target="_blank" rel="noopener noreferrer">open original</a>
+{toggle}
 		<button type="button" class="btn btn-small" data-copy="{url}">copy link</button>
 	</aside>
 </section>"#,
         state = state_pills(lead.is_read != 0, lead.saved != 0, removed),
         labels = labels_html(&lead_labels),
         story_chips = chips(cluster_id, &STORY_REASONS, None, Kind::Explicit, active, &next),
+        lang_notice = lang.notice.map(|n| format!(r#"<div class="notice"><p>{n}</p></div>"#)).unwrap_or_default(),
+        toggle = toggle_link(&next, lang.toggle),
     );
     layout(&lead.title, Screen::Other, &body)
 }
@@ -1163,4 +1196,36 @@ pub fn onboarding_page(items: &[Card], now: i64) -> String {
 </section>"#
     );
     layout("calibrate", Screen::Settings, &body)
+}
+
+pub fn source_page(cluster_id: i64, s: &Story, translated: Option<&Translation>, lang: &LangView<'_>, now: i64) -> String {
+    let title = translated.and_then(|t| t.texts.first()).unwrap_or(&s.title);
+    let body = format!(
+        r#"<section class="page-story">
+	<div class="story-main">
+		<p class="card-source">{source}{byline} · {ago}</p>
+		<h1>{title}</h1>
+		<div class="labels">{labels}</div>
+		{lang_notice}
+		{notices}
+		<div class="story-text">{text}</div>
+		<p><a href="{url}" target="_blank" rel="noopener noreferrer">open at {source}</a></p>
+	</div>
+	<aside class="story-actions">
+		<a class="btn btn-small" href="/story/{cluster_id}">back to the story</a>
+		{toggle}
+	</aside>
+</section>"#,
+        source = escape(&s.source_name),
+        byline = byline(s),
+        ago = relative(s.published_at, now),
+        title = escape(title),
+        labels = labels_html(&source_labels(story_flags(s))),
+        lang_notice = lang.notice.map(|n| format!(r#"<div class="notice"><p>{n}</p></div>"#)).unwrap_or_default(),
+        notices = notices(s, now),
+        text = translated.map_or_else(|| article_body(s), translated_body),
+        url = escape(&s.url),
+        toggle = toggle_link(&format!("/source/{}", s.id), lang.toggle),
+    );
+    layout(&s.title, Screen::Other, &body)
 }

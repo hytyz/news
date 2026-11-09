@@ -8,6 +8,7 @@ mod ingest;
 mod learn;
 mod ranking;
 mod synthesize;
+mod translate;
 mod net;
 mod pages;
 mod ui;
@@ -19,6 +20,7 @@ use news_core::html::local_path;
 use news_core::removed::recheck_on_open;
 use news_core::retention::cutoffs;
 use news_core::search::{day_end, day_start, fts_query};
+use news_core::translate::{show_translation, toggle};
 use serde::Deserialize;
 use worker::*;
 
@@ -108,10 +110,11 @@ async fn archive(req: Request, env: &Env) -> Result<Response> {
     Response::from_html(ui::archive_page(&form, &names, &items, ingest::now(), older.as_deref()))
 }
 
-async fn story(_req: Request, id: &str, env: &Env) -> Result<Response> {
+async fn story(req: Request, id: &str, env: &Env) -> Result<Response> {
     let Ok(id) = id.parse::<i64>() else {
         return not_found();
     };
+    let view = param(&req.url()?, "view");
     let db = db::db(env)?;
     let articles = db::cluster_articles(&db, id).await?;
     let Some((lead, others)) = views::split_lead(&articles) else {
@@ -127,7 +130,33 @@ async fn story(_req: Request, id: &str, env: &Env) -> Result<Response> {
         }
         _ => Vec::new(),
     };
-    let shown = stored.as_ref().map(|st| &st.synthesis);
+    let main_language = stored.as_ref().map_or(lead.language.as_deref(), |st| st.synthesis.language.as_deref());
+    let wants_translation = show_translation(main_language, Some(view.as_str()).filter(|v| !v.is_empty()));
+    let mut lang_notice = None;
+    let mut translated_synthesis = None;
+    let mut translated_lead = None;
+    if wants_translation {
+        match (&stored, &ok) {
+            (Some(st), Some(row)) => match translate::synthesis(env, &db, id, row, &st.synthesis).await? {
+                Ok(t) => translated_synthesis = Some(t),
+                Err(_) => lang_notice = Some("the translation could not be made right now, so this is the original"),
+            },
+            _ => {
+                let body = lead.content_text.as_deref().unwrap_or("");
+                match translate::article(env, &db, lead.id, &lead.title, body).await? {
+                    Ok(t) => translated_lead = Some(t),
+                    Err(_) => lang_notice = Some("the translation could not be made right now, so this is the original"),
+                }
+            }
+        }
+    }
+    let shown_translated = translated_synthesis.is_some() || translated_lead.is_some();
+    let lang = ui::LangView {
+        toggle: toggle(main_language, shown_translated),
+        lead: translated_lead.as_ref(),
+        notice: lang_notice,
+    };
+    let shown = translated_synthesis.as_ref().or(stored.as_ref().map(|st| &st.synthesis));
     let combined = match (&stored, shown, latest.as_ref().map(|l| l.status.as_str())) {
         (Some(st), Some(synthesis), _) => ui::Combined::Text {
             headline: &synthesis.headline,
@@ -150,13 +179,40 @@ async fn story(_req: Request, id: &str, env: &Env) -> Result<Response> {
         }
     }
     let active = learn::active(&db, id).await?;
-    let page = ui::story_page(id, lead, &others, &combined, &active, now);
+    let page = ui::story_page(id, lead, &others, &combined, &lang, &active, now);
     if let Some(row) = &ok {
         if let Err(e) = db::mark_seen(&db, id, row.version, now).await {
             console_error!("story: cluster_id={id} mark seen failed: {e}");
         }
     }
     Response::from_html(page)
+}
+
+async fn source(req: Request, id: &str, env: &Env) -> Result<Response> {
+    let Ok(id) = id.parse::<i64>() else {
+        return not_found();
+    };
+    let view = param(&req.url()?, "view");
+    let db = db::db(env)?;
+    let Some(cluster_id) = db::article_cluster(&db, id).await? else {
+        return not_found();
+    };
+    let articles = db::cluster_articles(&db, cluster_id).await?;
+    let Some(article) = articles.iter().find(|a| a.id == id) else {
+        return not_found();
+    };
+    let language = article.language.as_deref();
+    let mut notice = None;
+    let mut translated = None;
+    if show_translation(language, Some(view.as_str()).filter(|v| !v.is_empty())) {
+        let body = article.content_text.as_deref().unwrap_or("");
+        match translate::article(env, &db, id, &article.title, body).await? {
+            Ok(t) => translated = Some(t),
+            Err(_) => notice = Some("the translation could not be made right now, so this is the original"),
+        }
+    }
+    let lang = ui::LangView { toggle: toggle(language, translated.is_some()), lead: None, notice };
+    Response::from_html(ui::source_page(cluster_id, article, translated.as_ref(), &lang, ingest::now()))
 }
 
 fn feedback_tap(form: &FormData, cluster_id: i64) -> Option<learn::Tap> {
@@ -283,6 +339,10 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             let id = ctx.param("id").cloned().unwrap_or_default();
             or_500(story(req, &id, &ctx.env).await, "story", "loading story")
         })
+        .get_async("/source/:id", |req, ctx| async move {
+            let id = ctx.param("id").cloned().unwrap_or_default();
+            or_500(source(req, &id, &ctx.env).await, "source", "loading the article")
+        })
         .post_async("/story/:id/:action", |req, ctx| async move {
             let id = ctx.param("id").cloned().unwrap_or_default();
             let action = ctx.param("action").cloned().unwrap_or_default();
@@ -383,6 +443,9 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     }
     if let Err(e) = synthesize::run(&env).await {
         console_error!("cron: synthesis failed: {e}");
+    }
+    if let Err(e) = translate::slotted_titles(&env).await {
+        console_error!("cron: title translation failed: {e}");
     }
 }
 
