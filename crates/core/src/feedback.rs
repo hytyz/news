@@ -366,6 +366,7 @@ pub struct Visit {
     pub words: i64,
     pub rated: bool,
     pub page_closed: bool,
+    pub followed_link: bool,
 }
 
 pub fn implicit(v: &Visit, quick_exit_ms: i64, long_min_ms: i64) -> Option<Reason> {
@@ -374,7 +375,7 @@ pub fn implicit(v: &Visit, quick_exit_ms: i64, long_min_ms: i64) -> Option<Reaso
     }
     let reading_ms = (v.words.max(0) as f64 / 250.0 * 60_000.0 * 0.4) as i64;
     if v.dwell_ms < quick_exit_ms {
-        v.page_closed.then_some(Reason::QuickExit)
+        (v.page_closed && !v.followed_link).then_some(Reason::QuickExit)
     } else if v.dwell_ms >= long_min_ms.max(reading_ms) {
         Some(Reason::LongRead)
     } else {
@@ -633,19 +634,21 @@ mod tests {
     #[test]
     fn implicit_table() {
         let cases = [
-            (5_000, 500, false, true, Some(Reason::QuickExit)),
-            (9_999, 500, false, true, Some(Reason::QuickExit)),
-            (5_000, 500, false, false, None),
-            (30_000, 500, false, true, None),
-            (60_000, 100, false, true, Some(Reason::LongRead)),
-            (60_000, 100, false, false, Some(Reason::LongRead)),
-            (60_000, 2_000, false, true, None),
-            (192_000, 2_000, false, true, Some(Reason::LongRead)),
-            (5_000, 500, true, true, None),
-            (0, 500, false, true, None),
+            (5_000, 500, false, true, false, Some(Reason::QuickExit)),
+            (9_999, 500, false, true, false, Some(Reason::QuickExit)),
+            (5_000, 500, false, false, false, None),
+            (5_000, 500, false, true, true, None),
+            (30_000, 500, false, true, false, None),
+            (60_000, 100, false, true, false, Some(Reason::LongRead)),
+            (60_000, 100, false, false, false, Some(Reason::LongRead)),
+            (60_000, 100, false, true, true, Some(Reason::LongRead)),
+            (60_000, 2_000, false, true, false, None),
+            (192_000, 2_000, false, true, false, Some(Reason::LongRead)),
+            (5_000, 500, true, true, false, None),
+            (0, 500, false, true, false, None),
         ];
-        for (dwell_ms, words, rated, page_closed, expected) in cases {
-            let v = Visit { dwell_ms, words, rated, page_closed };
+        for (dwell_ms, words, rated, page_closed, followed_link, expected) in cases {
+            let v = Visit { dwell_ms, words, rated, page_closed, followed_link };
             assert_eq!(implicit(&v, 10_000, 60_000), expected, "{v:?}");
         }
     }

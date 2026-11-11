@@ -115,6 +115,7 @@ pub async fn active(db: &D1Database, cluster_id: i64) -> Result<Vec<(Reason, Opt
 pub struct Dwell {
     pub ms: i64,
     pub page_closed: bool,
+    pub followed_link: bool,
 }
 
 pub async fn dwell(db: &D1Database, cluster_id: i64, d: &Dwell, now: i64) -> Result<Option<Reason>> {
@@ -129,7 +130,7 @@ pub async fn dwell(db: &D1Database, cluster_id: i64, d: &Dwell, now: i64) -> Res
     let rated = has_rating(&events(db, Some(cluster_id), false).await?);
     let quick: i64 = db::setting(db, "quick_exit_ms").await?;
     let long: i64 = db::setting(db, "long_dwell_min_ms").await?;
-    let visit = Visit { dwell_ms, words: state.words, rated, page_closed: d.page_closed };
+    let visit = Visit { dwell_ms, words: state.words, rated, page_closed: d.page_closed, followed_link: d.followed_link };
     let signal = implicit(&visit, quick, long);
     if let Some(reason) = signal {
         record(db, &Tap { kind: Kind::Implicit, cluster_id, article_id: None, reason, value: 1.0 }, now).await?;

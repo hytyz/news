@@ -76,6 +76,7 @@
 	var dwellTarget = document.querySelector('[data-dwell]');
 	if (dwellTarget && navigator.sendBeacon) {
 		var visibleMs = 0;
+		var followed = false;
 		var shownAt = document.visibilityState === 'visible' ? Date.now() : 0;
 		var report = function (closed) {
 			if (shownAt) {
@@ -85,8 +86,12 @@
 			var data = new FormData();
 			data.append('ms', String(visibleMs));
 			data.append('closed', closed ? '1' : '0');
+			data.append('followed', followed ? '1' : '0');
 			navigator.sendBeacon(dwellTarget.getAttribute('data-dwell'), data);
 		};
+		dwellTarget.addEventListener('click', function (e) {
+			if (e.target.closest('a[href]')) followed = true;
+		});
 		document.addEventListener('visibilitychange', function () {
 			if (document.visibilityState === 'hidden') {
 				report(false);

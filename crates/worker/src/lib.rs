@@ -272,8 +272,8 @@ async fn story_action(mut req: Request, env: &Env, id: &str, action: &str) -> Re
         "dismiss" => dismiss(&db, &form, cluster_id, now).await?,
         "dwell" => {
             let ms = form.get_field("ms").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-            let closed = form.get_field("closed").as_deref() == Some("1");
-            let d = learn::Dwell { ms: ms.clamp(0, 6 * 3_600_000), page_closed: closed };
+            let flag = |k: &str| form.get_field(k).as_deref() == Some("1");
+            let d = learn::Dwell { ms: ms.clamp(0, 6 * 3_600_000), page_closed: flag("closed"), followed_link: flag("followed") };
             learn::dwell(&db, cluster_id, &d, now).await?;
             return Response::empty().map(|r| r.with_status(204));
         }
