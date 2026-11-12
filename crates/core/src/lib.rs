@@ -1,4 +1,5 @@
 pub mod classify;
+pub mod analysis;
 pub mod cluster;
 pub mod embed;
 pub mod extract;
