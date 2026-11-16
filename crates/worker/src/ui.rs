@@ -653,6 +653,7 @@ pub fn story_page(
 		{read}
 		{save}
 		<a class="btn btn-small" href="{url}" target="_blank" rel="noopener noreferrer">open original</a>
+<a class="btn btn-small" href="/story/{cluster_id}/analysis">find analysis</a>
 {toggle}
 		<button type="button" class="btn btn-small" data-copy="{url}">copy link</button>
 	</aside>
@@ -1228,4 +1229,68 @@ pub fn source_page(cluster_id: i64, s: &Story, translated: Option<&Translation>,
         toggle = toggle_link(&format!("/source/{}", s.id), lang.toggle),
     );
     layout(&s.title, Screen::Other, &body)
+}
+
+pub fn analysis_page(cluster_id: i64, headline: &str, view: &crate::analysis::FindView, now: i64) -> String {
+    let here = format!("/story/{cluster_id}/analysis");
+    let local = if view.local.is_empty() {
+        r#"<div class="card"><p class="empty">no analysis, features or opinion close to this story in the last month</p></div>"#.to_string()
+    } else {
+        cards(&view.local, now, &here, ListMode::Archive)
+    };
+    let web_items: String = view
+        .web
+        .iter()
+        .map(|f| {
+            let r = &f.result;
+            let action = match (f.known, f.known_cluster) {
+                (true, Some(c)) if c == cluster_id => r#"<span class="pill muted">in this story</span>"#.to_string(),
+                (true, Some(c)) => format!(r#"<a class="btn btn-small" href="/story/{c}">in your archive</a>"#),
+                (true, None) => r#"<span class="pill muted">being processed</span>"#.to_string(),
+                (false, _) => format!(
+                    r#"<form method="post" action="/story/{cluster_id}/add"><input type="hidden" name="url" value="{url}" /><input type="hidden" name="title" value="{title}" /><input type="hidden" name="summary" value="{summary}" /><input type="hidden" name="published" value="{published}" /><button type="submit" class="btn btn-small">add to this story</button></form>"#,
+                    url = escape(&r.url),
+                    title = escape(&r.title),
+                    summary = escape(r.summary.as_deref().unwrap_or("")),
+                    published = r.published_at.map(|t| t.to_string()).unwrap_or_default(),
+                ),
+            };
+            let ago = r.published_at.map(|t| format!(" · {}", relative(t, now))).unwrap_or_default();
+            let summary = r
+                .summary
+                .as_deref()
+                .map(|s| format!(r#"<p class="card-preview clamp-2">{}</p>"#, escape(&snippet(s, 300))))
+                .unwrap_or_default();
+            format!(
+                r#"<article class="card">
+	<div class="card-head"><span class="card-source">{outlet}{ago}</span></div>
+	<h2><a href="{url}" target="_blank" rel="noopener noreferrer">{title}</a></h2>
+	{summary}
+	<div class="card-foot"><div class="labels"></div><div class="card-actions">{action}</div></div>
+</article>"#,
+                outlet = escape(&r.outlet),
+                url = escape(&r.url),
+                title = escape(&r.title),
+            )
+        })
+        .collect();
+    let web = match (view.web.is_empty(), view.web_note) {
+        (_, Some(note)) => format!(r#"<div class="card"><p class="empty">{note}</p></div>"#),
+        (true, None) => r#"<div class="card"><p class="empty">the web search found nothing for this story</p></div>"#.to_string(),
+        (false, None) => web_items,
+    };
+    let body = format!(
+        r#"<section class="page-ten">
+	<p class="card-source"><a href="/story/{cluster_id}">back to the story</a></p>
+	<h1>analysis: {headline}</h1>
+	<h2>from your archive</h2>
+	<div class="cards">{local}</div>
+	<h2>on the web</h2>
+	<p class="empty">searched for: {query} · added articles are fetched and folded into the summary within the next refresh</p>
+	<div class="cards">{web}</div>
+</section>"#,
+        headline = escape(headline),
+        query = escape(&view.query),
+    );
+    layout("find analysis", Screen::Other, &body)
 }

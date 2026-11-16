@@ -1,4 +1,5 @@
 mod ai;
+mod analysis;
 mod clustering;
 mod db;
 mod enrich;
@@ -215,6 +216,19 @@ async fn source(req: Request, id: &str, env: &Env) -> Result<Response> {
     Response::from_html(ui::source_page(cluster_id, article, translated.as_ref(), &lang, ingest::now()))
 }
 
+async fn find_analysis(id: &str, env: &Env) -> Result<Response> {
+    let Ok(id) = id.parse::<i64>() else {
+        return not_found();
+    };
+    let db = db::db(env)?;
+    let rows = db::cards_by_id(&db, &[id]).await?;
+    let Some(card) = pages::cards(&db, &rows, &[]).await?.into_iter().next() else {
+        return not_found();
+    };
+    let view = analysis::find(env, id, &card.title).await?;
+    Response::from_html(ui::analysis_page(id, &card.title, &view, ingest::now()))
+}
+
 fn feedback_tap(form: &FormData, cluster_id: i64) -> Option<learn::Tap> {
     let reason = news_core::feedback::Reason::parse(&form.get_field("reason")?)?;
     let kind = match form.get_field("kind").as_deref() {
@@ -270,6 +284,17 @@ async fn story_action(mut req: Request, env: &Env, id: &str, action: &str) -> Re
             None => return Response::error("unknown reason", 400),
         },
         "dismiss" => dismiss(&db, &form, cluster_id, now).await?,
+        "add" => {
+            let link = form.get_field("url").unwrap_or_default();
+            let title = form.get_field("title").unwrap_or_default();
+            let summary = form.get_field("summary");
+            let published = form.get_field("published").and_then(|v| v.parse::<i64>().ok());
+            let target = match analysis::add(env, cluster_id, &link, &title, summary.as_deref(), published).await? {
+                analysis::Added::Attached | analysis::Added::Invalid => format!("/story/{cluster_id}/analysis"),
+                analysis::Added::AlreadyKnown(other) => format!("/story/{other}"),
+            };
+            return Response::redirect_with_status(req.url()?.join(&target)?, 303);
+        }
         "dwell" => {
             let ms = form.get_field("ms").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
             let flag = |k: &str| form.get_field(k).as_deref() == Some("1");
@@ -338,6 +363,10 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .get_async("/story/:id", |req, ctx| async move {
             let id = ctx.param("id").cloned().unwrap_or_default();
             or_500(story(req, &id, &ctx.env).await, "story", "loading story")
+        })
+        .get_async("/story/:id/analysis", |_, ctx| async move {
+            let id = ctx.param("id").cloned().unwrap_or_default();
+            or_500(find_analysis(&id, &ctx.env).await, "find analysis", "searching for analysis")
         })
         .get_async("/source/:id", |req, ctx| async move {
             let id = ctx.param("id").cloned().unwrap_or_default();

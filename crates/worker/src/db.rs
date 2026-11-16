@@ -2090,3 +2090,103 @@ pub async fn article_cluster(db: &D1Database, article_id: i64) -> Result<Option<
         .await?;
     Ok(v.flatten())
 }
+
+pub struct LongForm {
+    pub id: i64,
+    pub centroid: Vec<u8>,
+    pub content_types: Vec<String>,
+    pub subtopic: Option<String>,
+}
+
+pub async fn long_form_centroids(db: &D1Database, since: i64) -> Result<Vec<LongForm>> {
+    let rows = db
+        .prepare(
+            "SELECT c.id, c.centroid, c.content_types, c.subtopic FROM clusters c
+             WHERE c.centroid IS NOT NULL AND c.updated_at >= ?1
+               AND EXISTS (SELECT 1 FROM json_each(c.content_types) j WHERE j.value IN ('analysis', 'feature', 'opinion'))",
+        )
+        .bind(&[int(since)])?
+        .raw_js_value()
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let row = row_array(row)?;
+            Some(LongForm {
+                id: row.get(0).as_f64()? as i64,
+                centroid: bytes_of(&row.get(1))?,
+                content_types: row.get(2).as_string().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+                subtopic: row.get(3).as_string(),
+            })
+        })
+        .collect())
+}
+
+pub async fn cluster_centroid(db: &D1Database, cluster_id: i64) -> Result<Option<(Vec<u8>, Option<String>)>> {
+    let rows = db
+        .prepare("SELECT centroid, subtopic FROM clusters WHERE id = ?1")
+        .bind(&[int(cluster_id)])?
+        .raw_js_value()
+        .await?;
+    Ok(rows.first().and_then(|row| {
+        let row = row_array(row)?;
+        Some((bytes_of(&row.get(0))?, row.get(1).as_string()))
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct KnownUrl {
+    pub url_hash: String,
+    pub cluster_id: Option<i64>,
+}
+
+pub async fn known_urls(db: &D1Database, hashes: &[String]) -> Result<Vec<KnownUrl>> {
+    if hashes.is_empty() {
+        return Ok(vec![]);
+    }
+    let json = serde_json::to_string(hashes).map_err(|e| Error::RustError(e.to_string()))?;
+    db.prepare("SELECT url_hash, cluster_id FROM articles WHERE url_hash IN (SELECT value FROM json_each(?1))")
+        .bind(&[text(&json)])?
+        .all()
+        .await?
+        .results()
+}
+
+pub async fn source_urls(db: &D1Database) -> Result<Vec<(i64, String)>> {
+    #[derive(Deserialize)]
+    struct Row {
+        id: i64,
+        url: String,
+    }
+    let rows: Vec<Row> = db.prepare("SELECT id, url FROM sources").all().await?.results()?;
+    Ok(rows.into_iter().map(|r| (r.id, r.url)).collect())
+}
+
+pub async fn found_source(db: &D1Database, name: &str, url: &str) -> Result<Option<i64>> {
+    db.prepare("INSERT INTO sources (name, url, enabled) VALUES (?1, ?2, 0) ON CONFLICT (url) DO NOTHING")
+        .bind(&[text(name), text(url)])?
+        .run()
+        .await?;
+    db.prepare("SELECT id FROM sources WHERE url = ?1").bind(&[text(url)])?.first(Some("id")).await
+}
+
+pub async fn attach_article(db: &D1Database, url_hash: &str, cluster_id: i64, now: i64) -> Result<Option<i64>> {
+    let id: Option<i64> = db
+        .prepare("SELECT id FROM articles WHERE url_hash = ?1 AND cluster_id IS NULL")
+        .bind(&[text(url_hash)])?
+        .first(Some("id"))
+        .await?;
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    let attach = db.prepare("UPDATE articles SET cluster_id = ?2 WHERE id = ?1").bind(&[int(id), int(cluster_id)])?;
+    let count = db
+        .prepare(
+            "UPDATE clusters SET updated_at = ?2,
+                 source_count = (SELECT COUNT(DISTINCT source_id) FROM articles WHERE cluster_id = ?1)
+             WHERE id = ?1",
+        )
+        .bind(&[int(cluster_id), int(now)])?;
+    db.batch(vec![attach, count]).await?;
+    Ok(Some(id))
+}
