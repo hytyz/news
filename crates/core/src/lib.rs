@@ -20,6 +20,7 @@ pub mod slots;
 pub mod synth;
 pub mod timefmt;
 pub mod translate;
+pub mod urgent;
 pub mod url;
 pub mod wayback;
 
