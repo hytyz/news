@@ -22,6 +22,7 @@ pub mod timefmt;
 pub mod translate;
 pub mod urgent;
 pub mod url;
+pub mod vapid;
 pub mod wayback;
 
 pub const MAIN_SLOTS: usize = 10;
