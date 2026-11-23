@@ -1,4 +1,5 @@
 mod ai;
+mod alerts;
 mod analysis;
 mod clustering;
 mod db;
@@ -331,9 +332,10 @@ async fn settings(env: &Env) -> Result<Response> {
     let rows = db::all_settings(&db).await?;
     let sources = db::source_health(&db, ingest::now()).await?;
     let ranking = format!(
-        "{}{}",
+        "{}{}{}",
         pages::ranking_section(&db).await?,
-        ui::usage_section(&db::recent_usage(&db, 7).await?)
+        ui::usage_section(&db::recent_usage(&db, 7).await?),
+        pages::alerts_section(env, &db).await?
     );
     Response::from_html(ui::settings_page(&rows, &sources, &ranking, ingest::now()))
 }
@@ -418,6 +420,18 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 None => not_found(),
             }
         })
+        .post_async("/push/subscribe", |req, ctx| async move {
+            or_500(pages::push_subscribe(req, &ctx.env).await, "alerts", "saving the subscription")
+        })
+        .post_async("/push/unsubscribe", |req, ctx| async move {
+            or_500(pages::push_unsubscribe(req, &ctx.env).await, "alerts", "removing the subscription")
+        })
+        .get_async("/alerts/latest", |_, ctx| async move {
+            or_500(pages::latest_alert(&ctx.env).await, "alerts", "loading the alert")
+        })
+        .post_async("/settings/alerts/test", |req, ctx| async move {
+            or_500(pages::test_alert(req, &ctx.env).await, "alerts", "sending a test alert")
+        })
         .get_async("/onboarding", |_, ctx| async move {
             or_500(pages::onboarding(&ctx.env).await, "calibrate", "picking stories")
         })
@@ -432,6 +446,11 @@ async fn rebuild_profiles(env: &Env) -> Result<usize> {
     let built = learn::rebuild_profiles(&db, now).await?;
     ranking::ensure_profiles(env, &db, now).await?;
     Ok(built)
+}
+
+async fn check_alerts(env: &Env) -> Result<()> {
+    let db = db::db(env)?;
+    alerts::check(env, &db, ingest::now()).await.map(|_| ())
 }
 
 #[event(scheduled)]
@@ -469,6 +488,9 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     }
     if let Err(e) = ranking::run(&env).await {
         console_error!("cron: ranking failed: {e}");
+    }
+    if let Err(e) = check_alerts(&env).await {
+        console_error!("cron: alert check failed: {e}");
     }
     if let Err(e) = synthesize::run(&env).await {
         console_error!("cron: synthesis failed: {e}");

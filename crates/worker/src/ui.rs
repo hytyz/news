@@ -329,9 +329,27 @@ fn cards(items: &[Card], now: i64, next: &str, mode: ListMode) -> String {
     }
 }
 
-pub fn ten_page(items: &[Card], now: i64) -> String {
+fn urgent_strip(urgent: &[Card], now: i64) -> String {
+    if urgent.is_empty() {
+        return String::new();
+    }
+    let items: String = urgent
+        .iter()
+        .map(|c| {
+            format!(
+                r#"<a class="urgent-item" href="/story/{id}"><span class="urgent-tag">urgent</span><span class="urgent-title">{title}</span><span class="time">{ago}</span></a>"#,
+                id = c.id,
+                title = escape(&c.title),
+                ago = relative(c.latest_at, now),
+            )
+        })
+        .collect();
+    format!(r#"<section class="urgent-lane" aria-label="urgent">{items}</section>"#)
+}
+
+pub fn ten_page(items: &[Card], urgent: &[Card], now: i64) -> String {
     let body = format!(
-        r#"<section class="page-ten">
+        r#"{strip}<section class="page-ten">
 	<h1>the ten</h1>
 	<div class="cards">{cards}</div>
 	<p class="empty more-link"><a href="/latest">everything, newest first</a></p>
@@ -341,6 +359,7 @@ pub fn ten_page(items: &[Card], now: i64) -> String {
         } else {
             cards(items, now, "/", ListMode::Ten)
         },
+        strip = urgent_strip(urgent, now),
     );
     layout("the ten", Screen::Ten, &body)
 }
@@ -1293,4 +1312,47 @@ pub fn analysis_page(cluster_id: i64, headline: &str, view: &crate::analysis::Fi
         query = escape(&view.query),
     );
     layout("find analysis", Screen::Other, &body)
+}
+
+pub fn alerts_section(public_key: Option<&str>, subscribed: usize, recent: &[(String, crate::db::AlertLog)], now: i64) -> String {
+    let controls = match public_key {
+        Some(key) => format!(
+            r#"<div class="push-controls" data-push-key="{key}" hidden>
+	<button type="button" class="btn btn-small" data-push="on">turn on alerts on this phone</button>
+	<button type="button" class="btn btn-small" data-push="off" hidden>turn off alerts on this phone</button>
+</div>
+<form method="post" action="/settings/alerts/test"><button type="submit" class="btn btn-small">send a test alert</button></form>"#,
+            key = escape(key),
+        ),
+        None => r#"<p class="empty">alerts are off until the VAPID_PRIVATE_KEY secret is set</p>"#.to_string(),
+    };
+    let rows: String = recent
+        .iter()
+        .map(|(headline, a)| {
+            let outcome = match (a.confirmed != 0, a.sent_at) {
+                (true, Some(_)) => format!("sent to {} phones", a.delivered),
+                (true, None) => "confirmed, not sent".to_string(),
+                (false, _) => "second check said no".to_string(),
+            };
+            format!(
+                r#"<tr><td><a href="/story/{id}">{headline}</a></td><td>{ago}</td><td>{outcome}</td></tr>"#,
+                id = a.cluster_id,
+                headline = escape(headline),
+                ago = relative(a.checked_at, now),
+            )
+        })
+        .collect();
+    let table = if recent.is_empty() {
+        r#"<p class="empty">no story has met the alert rule yet</p>"#.to_string()
+    } else {
+        format!(
+            r#"<div class="table-wrap"><table class="data-table"><thead><tr><th>story</th><th>checked</th><th>outcome</th></tr></thead><tbody>{rows}</tbody></table></div>"#
+        )
+    };
+    format!(
+        r#"<h2 id="alerts">alerts</h2>
+<p>importance 10, five major outlets within two hours, and a second model check; at most one a day. {subscribed} phones subscribed.</p>
+<div class="card-actions">{controls}</div>
+{table}"#
+    )
 }

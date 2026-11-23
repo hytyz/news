@@ -1,6 +1,6 @@
 name = "news"
 main = "crates/worker/build/index.js"
-compatibility_date = "2026-03-15"
+compatibility_date = "2026-11-01"
 
 workers_dev = false
 preview_urls = false

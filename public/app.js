@@ -142,4 +142,67 @@
 	if ('serviceWorker' in navigator) {
 		navigator.serviceWorker.register('/sw.js').catch(function () {});
 	}
+
+	var pushBox = document.querySelector('[data-push-key]');
+	var isPhone = window.matchMedia('(pointer: coarse)').matches && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+	if (pushBox && isPhone && 'serviceWorker' in navigator && 'PushManager' in window) {
+		var onBtn = pushBox.querySelector('[data-push="on"]');
+		var offBtn = pushBox.querySelector('[data-push="off"]');
+		var keyBytes = function (b64) {
+			var padded = (b64 + '===='.slice(b64.length % 4)).replace(/-/g, '+').replace(/_/g, '/');
+			var raw = atob(padded);
+			var out = new Uint8Array(raw.length);
+			for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+			return out;
+		};
+		var send = function (path, sub) {
+			return fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sub) });
+		};
+		var show = function (subscribed) {
+			onBtn.hidden = subscribed;
+			offBtn.hidden = !subscribed;
+		};
+		pushBox.hidden = false;
+		navigator.serviceWorker.ready
+			.then(function (reg) {
+				return reg.pushManager.getSubscription();
+			})
+			.then(function (sub) {
+				show(!!sub);
+			});
+		onBtn.addEventListener('click', function () {
+			Notification.requestPermission().then(function (permission) {
+				if (permission !== 'granted') return;
+				navigator.serviceWorker.ready
+					.then(function (reg) {
+						return reg.pushManager.subscribe({
+							userVisibleOnly: true,
+							applicationServerKey: keyBytes(pushBox.getAttribute('data-push-key'))
+						});
+					})
+					.then(function (sub) {
+						return send('/push/subscribe', sub.toJSON());
+					})
+					.then(function () {
+						show(true);
+					});
+			});
+		});
+		offBtn.addEventListener('click', function () {
+			navigator.serviceWorker.ready
+				.then(function (reg) {
+					return reg.pushManager.getSubscription();
+				})
+				.then(function (sub) {
+					if (!sub) return null;
+					var json = sub.toJSON();
+					return sub.unsubscribe().then(function () {
+						return send('/push/unsubscribe', json);
+					});
+				})
+				.then(function () {
+					show(false);
+				});
+		});
+	}
 })();

@@ -36,7 +36,8 @@ pub async fn slot_cards(db: &D1Database, only: Option<&[i64]>) -> Result<Vec<ui:
 pub async fn ten(env: &Env) -> Result<Response> {
     let db = db::db(env)?;
     let items = slot_cards(&db, None).await?;
-    Response::from_html(ui::ten_page(&items, ingest::now()))
+    let urgent = urgent_cards(&db).await?;
+    Response::from_html(ui::ten_page(&items, &urgent, ingest::now()))
 }
 
 pub async fn replacements(db: &D1Database, before: &[i64]) -> Result<String> {
@@ -279,4 +280,77 @@ pub async fn onboarding(env: &Env) -> Result<Response> {
     let mut built = cards(&db, &rows, &[]).await?;
     built.sort_by_key(|c| ids.iter().position(|id| *id == c.id));
     Response::from_html(ui::onboarding_page(&built, now))
+}
+
+pub async fn urgent_cards(db: &D1Database) -> Result<Vec<ui::Card>> {
+    let ids = db::urgent_visible(db).await?;
+    let rows = db::cards_by_id(db, &ids).await?;
+    let mut built = cards(db, &rows, &[]).await?;
+    built.sort_by_key(|c| ids.iter().position(|id| *id == c.id));
+    Ok(built)
+}
+
+pub async fn alerts_section(env: &Env, db: &D1Database) -> Result<String> {
+    let subscribed = db::subscriptions(db).await?.len();
+    let recent = db::recent_alerts(db, 10).await?;
+    let mut rows: Vec<(String, db::AlertLog)> = Vec::with_capacity(recent.len());
+    for a in recent {
+        let headline = db::cluster_headline(db, a.cluster_id).await?.unwrap_or_default();
+        rows.push((headline, a));
+    }
+    Ok(ui::alerts_section(crate::alerts::public_key(env).as_deref(), subscribed, &rows, ingest::now()))
+}
+
+#[derive(serde::Deserialize)]
+struct Keys {
+    p256dh: String,
+    auth: String,
+}
+
+#[derive(serde::Deserialize)]
+struct PushSubscription {
+    endpoint: String,
+    keys: Option<Keys>,
+}
+
+pub async fn push_subscribe(mut req: Request, env: &Env) -> Result<Response> {
+    let db = db::db(env)?;
+    let Ok(sub) = req.json::<PushSubscription>().await else {
+        return Response::error("bad subscription", 400);
+    };
+    let (Some(keys), Ok(_)) = (sub.keys, news_core::vapid::audience(&sub.endpoint)) else {
+        return Response::error("bad subscription", 400);
+    };
+    db::save_subscription(&db, &sub.endpoint, &keys.p256dh, &keys.auth, ingest::now()).await?;
+    Response::empty().map(|r| r.with_status(204))
+}
+
+pub async fn push_unsubscribe(mut req: Request, env: &Env) -> Result<Response> {
+    let db = db::db(env)?;
+    let Ok(sub) = req.json::<PushSubscription>().await else {
+        return Response::error("bad subscription", 400);
+    };
+    db::delete_subscription(&db, &sub.endpoint).await?;
+    Response::empty().map(|r| r.with_status(204))
+}
+
+pub async fn latest_alert(env: &Env) -> Result<Response> {
+    let db = db::db(env)?;
+    let body = match db::latest_alert(&db).await? {
+        Some(a) => serde_json::json!({
+            "title": "news alert",
+            "body": db::cluster_headline(&db, a.cluster_id).await?.unwrap_or_default(),
+            "url": format!("/story/{}", a.cluster_id),
+        }),
+        None => serde_json::json!({ "title": "news reader", "body": "test alert: alerts reach this phone", "url": "/settings" }),
+    };
+    let mut resp = Response::from_json(&body)?;
+    resp.headers_mut().set("Cache-Control", "no-store")?;
+    Ok(resp)
+}
+
+pub async fn test_alert(req: Request, env: &Env) -> Result<Response> {
+    let db = db::db(env)?;
+    let sent = crate::alerts::send_all(env, &db, ingest::now()).await?;
+    Response::redirect_with_status(req.url()?.join(&format!("/settings?test_alert={sent}#alerts"))?, 303)
 }

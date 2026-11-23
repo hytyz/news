@@ -239,8 +239,9 @@ pub async fn run(env: &Env) -> Result<()> {
     summarize_clusters(&db, &touched).await?;
     let scored = score_all(&db, &profiles, now).await?;
     let placed = reallocate(&db, now).await?;
+    let urgent = crate::alerts::run_lane(&db, now).await?;
     console_log!(
-        "rank: profiles seeded {seeded}; prefilter {passed} passed, {failed} archived; classified {classified}, invalid {invalid}; scored {scored}; slots {}",
+        "rank: profiles seeded {seeded}; prefilter {passed} passed, {failed} archived; classified {classified}, invalid {invalid}; scored {scored}; slots {}; urgent +{urgent}",
         placed.len()
     );
     Ok(())

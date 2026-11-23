@@ -2190,3 +2190,203 @@ pub async fn attach_article(db: &D1Database, url_hash: &str, cluster_id: i64, no
     db.batch(vec![attach, count]).await?;
     Ok(Some(id))
 }
+
+pub struct LaneRow {
+    pub cluster_id: i64,
+    pub importance: i64,
+    pub followed: bool,
+    pub available: bool,
+    pub outlet: news_core::urgent::Outlet,
+}
+
+pub async fn lane_rows(db: &D1Database, since: i64, min_importance: i64) -> Result<Vec<LaneRow>> {
+    let rows = db
+        .prepare(
+            "SELECT c.id, c.importance, COALESCE(g.followed, 0), c.status NOT IN ('read', 'dismissed'),
+                    a.source_id, s.major, s.state_media, s.state_aligned, MIN(a.published_at)
+             FROM clusters c
+             JOIN articles a ON a.cluster_id = c.id
+             JOIN sources s ON s.id = a.source_id
+             LEFT JOIN categories g ON g.slug = c.category
+             WHERE c.importance >= ?2 AND c.updated_at >= ?1
+             GROUP BY c.id, a.source_id",
+        )
+        .bind(&[int(since), int(min_importance)])?
+        .raw_js_value()
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let row = row_array(row)?;
+            let num = |i: u32| row.get(i).as_f64();
+            Some(LaneRow {
+                cluster_id: num(0)? as i64,
+                importance: num(1)? as i64,
+                followed: num(2)? != 0.0,
+                available: num(3)? != 0.0,
+                outlet: news_core::urgent::Outlet {
+                    source_id: num(4)? as i64,
+                    major: num(5)? != 0.0,
+                    state_media: num(6)? != 0.0,
+                    state_aligned: num(7)? != 0.0,
+                    first_at: num(8)? as i64,
+                },
+            })
+        })
+        .collect())
+}
+
+pub async fn urgent_since(db: &D1Database, since: i64) -> Result<Vec<i64>> {
+    #[derive(Deserialize)]
+    struct Row {
+        cluster_id: i64,
+    }
+    let rows: Vec<Row> = db
+        .prepare("SELECT cluster_id FROM slots WHERE lane = 'urgent' AND placed_at >= ?1")
+        .bind(&[int(since)])?
+        .all()
+        .await?
+        .results()?;
+    Ok(rows.into_iter().map(|r| r.cluster_id).collect())
+}
+
+pub async fn place_urgent(db: &D1Database, ids: &[i64], expire_before: i64, now: i64) -> Result<()> {
+    let expire = db.prepare("DELETE FROM slots WHERE lane = 'urgent' AND placed_at < ?1").bind(&[int(expire_before)])?;
+    let inserts = ids
+        .iter()
+        .map(|id| {
+            db.prepare(
+                "INSERT INTO slots (lane, slot_no, cluster_id, placed_at, score_json) VALUES ('urgent', ?1, ?1, ?2, '{}')
+                 ON CONFLICT (lane, slot_no) DO NOTHING",
+            )
+            .bind(&[int(*id), int(now)])
+        })
+        .collect::<Result<Vec<_>>>()?;
+    db.batch(std::iter::once(expire).chain(inserts).collect()).await.map(|_| ())
+}
+
+pub async fn urgent_visible(db: &D1Database) -> Result<Vec<i64>> {
+    #[derive(Deserialize)]
+    struct Row {
+        cluster_id: i64,
+    }
+    let rows: Vec<Row> = db
+        .prepare(
+            "SELECT s.cluster_id FROM slots s JOIN clusters c ON c.id = s.cluster_id
+             WHERE s.lane = 'urgent' AND c.status NOT IN ('read', 'dismissed')
+             ORDER BY s.placed_at DESC",
+        )
+        .all()
+        .await?
+        .results()?;
+    Ok(rows.into_iter().map(|r| r.cluster_id).collect())
+}
+
+pub async fn alert_checked(db: &D1Database, cluster_id: i64) -> Result<bool> {
+    let n: Option<i64> = db
+        .prepare("SELECT COUNT(*) AS n FROM alerts WHERE cluster_id = ?1")
+        .bind(&[int(cluster_id)])?
+        .first(Some("n"))
+        .await?;
+    Ok(n.unwrap_or(0) > 0)
+}
+
+pub async fn last_alert_sent(db: &D1Database) -> Result<Option<i64>> {
+    let v: Option<Option<i64>> = db.prepare("SELECT MAX(sent_at) AS t FROM alerts").first(Some("t")).await?;
+    Ok(v.flatten())
+}
+
+pub async fn record_alert(db: &D1Database, cluster_id: i64, confirmed: bool, reply: &str, sent_at: Option<i64>, delivered: i64, now: i64) -> Result<()> {
+    db.prepare(
+        "INSERT INTO alerts (cluster_id, checked_at, confirmed, reply, sent_at, delivered) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (cluster_id) DO NOTHING",
+    )
+    .bind(&[int(cluster_id), int(now), int(i64::from(confirmed)), text(reply), sent_at.map_or(JsValue::NULL, int), int(delivered)])?
+    .run()
+    .await
+    .map(|_| ())
+}
+
+#[derive(Deserialize)]
+pub struct AlertView {
+    pub cluster_id: i64,
+    pub sent_at: i64,
+}
+
+pub async fn latest_alert(db: &D1Database) -> Result<Option<AlertView>> {
+    db.prepare("SELECT cluster_id, sent_at FROM alerts WHERE sent_at IS NOT NULL ORDER BY sent_at DESC LIMIT 1")
+        .first(None)
+        .await
+}
+
+#[derive(Deserialize)]
+pub struct AlertLog {
+    pub cluster_id: i64,
+    pub checked_at: i64,
+    pub confirmed: i64,
+    pub sent_at: Option<i64>,
+    pub delivered: i64,
+}
+
+pub async fn recent_alerts(db: &D1Database, limit: i64) -> Result<Vec<AlertLog>> {
+    db.prepare("SELECT cluster_id, checked_at, confirmed, sent_at, delivered FROM alerts ORDER BY checked_at DESC LIMIT ?1")
+        .bind(&[int(limit)])?
+        .all()
+        .await?
+        .results()
+}
+
+#[derive(Deserialize)]
+pub struct Subscription {
+    pub endpoint: String,
+}
+
+pub async fn subscriptions(db: &D1Database) -> Result<Vec<Subscription>> {
+    db.prepare("SELECT endpoint FROM push_subscriptions").all().await?.results()
+}
+
+pub async fn save_subscription(db: &D1Database, endpoint: &str, p256dh: &str, auth: &str, now: i64) -> Result<()> {
+    db.prepare(
+        "INSERT INTO push_subscriptions (endpoint, p256dh, auth, created_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth",
+    )
+    .bind(&[text(endpoint), text(p256dh), text(auth), int(now)])?
+    .run()
+    .await
+    .map(|_| ())
+}
+
+pub async fn delete_subscription(db: &D1Database, endpoint: &str) -> Result<()> {
+    db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?1").bind(&[text(endpoint)])?.run().await.map(|_| ())
+}
+
+pub async fn cluster_leads(db: &D1Database, cluster_id: i64, limit: i64) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Row {
+        line: String,
+    }
+    let rows: Vec<Row> = db
+        .prepare(
+            "SELECT s.name || ': ' || a.title || '. ' || COALESCE(substr(a.content_text, 1, 600), '') AS line
+             FROM articles a JOIN sources s ON s.id = a.source_id
+             WHERE a.cluster_id = ?1 AND s.paywalled = 0
+             ORDER BY s.major DESC, a.published_at
+             LIMIT ?2",
+        )
+        .bind(&[int(cluster_id), int(limit)])?
+        .all()
+        .await?
+        .results()?;
+    Ok(rows.into_iter().map(|r| r.line).collect())
+}
+
+pub async fn cluster_headline(db: &D1Database, cluster_id: i64) -> Result<Option<String>> {
+    db.prepare(
+        "SELECT COALESCE((SELECT json_extract(y.body_json, '$.synthesis.headline') FROM syntheses y
+                          WHERE y.cluster_id = c.id AND y.status = 'ok' ORDER BY y.version DESC LIMIT 1), c.headline) AS h
+         FROM clusters c WHERE c.id = ?1",
+    )
+    .bind(&[int(cluster_id)])?
+    .first(Some("h"))
+    .await
+}
