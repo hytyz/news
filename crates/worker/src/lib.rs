@@ -273,7 +273,7 @@ async fn story_action(mut req: Request, env: &Env, id: &str, action: &str) -> Re
     let cluster_id = id;
     let now = ingest::now();
     let before: Vec<i64> = db::current_slots(&db).await?.into_iter().map(|s| s.cluster_id).collect();
-    let form = req.form_data().await?;
+    let form = req.form_data().await.unwrap_or_else(|_| FormData::new());
     let mut pressed = None;
     match action {
         "read" => db::set_read(&db, cluster_id, true, now).await?,
