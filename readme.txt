@@ -1,0 +1,6 @@
+a personal news reader. pulls a few hundred feeds, keeps what matches my interests, and shows ten stories at a time. a cron trigger fetches due feeds (only fetches the full page when a feed only gives an excerpt) and anything far from every interest profile is archived. the rest are classified by a small model, grouped with other coverage of the same event, and ranked by a scoring function that fills the ten slots. only stories that reach the page go to a stronger model to be combined, and its output is rejected if it hallucinates.
+
+rust compiled to webassembly via workers-rs, running on cloudflare workers with d1 for records and search, r2 for cached images, workers ai and ai gateway for the models, and a server-rendered pwa for the ui. crates/core holds every decision (scoring, slot allocation, clustering, validation, feedback) and crates/worker fetches, stores, and renders.
+
+stretch goals:
+newsletters: give the reader an email address (e.g. in@news.domain.com) through cloudflare email routing. the first email from a new sender waits in a settings inbox for approval. after that, each email becomes a normal article: subject as the title, cleaned body as the text, tracking removed.

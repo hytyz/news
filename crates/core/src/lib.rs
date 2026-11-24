@@ -1,6 +1,7 @@
 pub mod classify;
 pub mod analysis;
 pub mod cluster;
+pub mod cost;
 pub mod embed;
 pub mod extract;
 pub mod feed;
