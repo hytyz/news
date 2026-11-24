@@ -1519,7 +1519,7 @@ pub struct SynthTarget {
 pub async fn synth_targets(db: &D1Database) -> Result<Vec<SynthTarget>> {
     db.prepare(
         "SELECT c.id AS cluster_id, c.first_seen FROM slots s JOIN clusters c ON c.id = s.cluster_id
-         WHERE s.lane = 'main' ORDER BY s.slot_no",
+         ORDER BY s.lane = 'urgent' DESC, s.slot_no",
     )
     .all()
     .await?
