@@ -1,6 +1,7 @@
 mod ai;
 mod alerts;
 mod analysis;
+mod budget;
 mod clustering;
 mod db;
 mod enrich;
@@ -332,8 +333,9 @@ async fn settings(env: &Env) -> Result<Response> {
     let rows = db::all_settings(&db).await?;
     let sources = db::source_health(&db, ingest::now()).await?;
     let ranking = format!(
-        "{}{}{}",
+        "{}{}{}{}",
         pages::ranking_section(&db).await?,
+        ui::cost_section(&budget::report(&db).await?),
         ui::usage_section(&db::recent_usage(&db, 7).await?),
         pages::alerts_section(env, &db).await?
     );

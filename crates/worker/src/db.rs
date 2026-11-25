@@ -2390,3 +2390,35 @@ pub async fn cluster_headline(db: &D1Database, cluster_id: i64) -> Result<Option
     .first(Some("h"))
     .await
 }
+
+pub async fn usage_since(db: &D1Database, days_back: i64) -> Result<(String, Vec<news_core::cost::Usage>)> {
+    #[derive(Deserialize)]
+    struct Row {
+        day: String,
+        stage: String,
+        model: String,
+        input_tokens: i64,
+        output_tokens: i64,
+    }
+    let today: Option<String> = db.prepare("SELECT date('now') AS d").first(Some("d")).await?;
+    let rows: Vec<Row> = db
+        .prepare(
+            "SELECT day, stage, model, input_tokens, output_tokens FROM usage
+             WHERE day >= MIN(date('now', 'start of month'), date('now', ?1))",
+        )
+        .bind(&[text(&format!("-{} days", days_back.max(1)))])?
+        .all()
+        .await?
+        .results()?;
+    let usage = rows
+        .into_iter()
+        .map(|r| news_core::cost::Usage {
+            day: r.day,
+            stage: r.stage,
+            model: r.model,
+            input_tokens: u64::try_from(r.input_tokens).unwrap_or(0),
+            output_tokens: u64::try_from(r.output_tokens).unwrap_or(0),
+        })
+        .collect();
+    Ok((today.unwrap_or_default(), usage))
+}

@@ -347,9 +347,9 @@ fn urgent_strip(urgent: &[Card], now: i64) -> String {
     format!(r#"<section class="urgent-lane" aria-label="urgent">{items}</section>"#)
 }
 
-pub fn ten_page(items: &[Card], urgent: &[Card], now: i64) -> String {
+pub fn ten_page(items: &[Card], urgent: &[Card], warning: Option<&str>, now: i64) -> String {
     let body = format!(
-        r#"{strip}<section class="page-ten">
+        r#"{strip}<section class="page-ten">{banner}
 	<h1>the ten</h1>
 	<div class="cards">{cards}</div>
 	<p class="empty more-link"><a href="/latest">everything, newest first</a></p>
@@ -360,6 +360,7 @@ pub fn ten_page(items: &[Card], urgent: &[Card], now: i64) -> String {
             cards(items, now, "/", ListMode::Ten)
         },
         strip = urgent_strip(urgent, now),
+        banner = budget_banner(warning),
     );
     layout("the ten", Screen::Ten, &body)
 }
@@ -1354,5 +1355,50 @@ pub fn alerts_section(public_key: Option<&str>, subscribed: usize, recent: &[(St
 <p>importance 10, five major outlets within two hours, and a second model check; at most one a day. {subscribed} phones subscribed.</p>
 <div class="card-actions">{controls}</div>
 {table}"#
+    )
+}
+
+pub fn budget_banner(warning: Option<&str>) -> String {
+    warning
+        .map(|w| format!(r#"<div class="notice budget-warning"><p>{} · <a href="/settings#costs">costs</a></p></div>"#, escape(w)))
+        .unwrap_or_default()
+}
+
+pub fn cost_section(r: &crate::budget::Report) -> String {
+    let days: String = r
+        .days
+        .iter()
+        .take(8)
+        .map(|d| {
+            let unpriced = if d.unpriced.is_empty() {
+                String::new()
+            } else {
+                format!(r#" <span class="empty">(no price for {})</span>"#, escape(&d.unpriced.join(", ")))
+            };
+            format!("<tr><td>{}</td><td>${:.3}{unpriced}</td></tr>", escape(&d.day), d.total)
+        })
+        .collect();
+    let prices: String = r
+        .prices
+        .iter()
+        .map(|(model, p)| format!("<tr><td>{}</td><td>${:.3}</td><td>${:.3}</td></tr>", escape(model), p.input, p.output))
+        .collect();
+    let projected = match r.projected {
+        Some(p) => format!("projected month ${p:.2} including the plan"),
+        None => "projected month: not enough data yet".to_string(),
+    };
+    format!(
+        r#"<h2 id="costs">costs</h2>
+{banner}
+<p>model spend this month ${month:.2} · summaries, translations and alert checks ${strong:.2} of ${strong_budget:.2}{paused} · {projected}, budget ${budget:.2}</p>
+<div class="table-wrap"><table class="data-table"><thead><tr><th>day (utc)</th><th>cost</th></tr></thead><tbody>{days}</tbody></table></div>
+<p class="empty">prices per million tokens, from the model_prices setting; check them against the Cloudflare and Google pricing pages</p>
+<div class="table-wrap"><table class="data-table"><thead><tr><th>model</th><th>input</th><th>output</th></tr></thead><tbody>{prices}</tbody></table></div>"#,
+        banner = budget_banner(r.warning().as_deref()),
+        month = r.month_total,
+        strong = r.strong_spent,
+        strong_budget = r.strong_budget,
+        paused = if r.paused { " (paused)" } else { "" },
+        budget = r.budget_monthly,
     )
 }

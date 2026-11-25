@@ -194,6 +194,10 @@ async fn synthesize(env: &Env, db: &D1Database, s: &Settings, target: &db::Synth
 
 pub async fn run(env: &Env) -> Result<()> {
     let db = db::db(env)?;
+    if crate::budget::strong_paused(&db).await? {
+        console_log!("synth: paused, the monthly strong-model budget is used up");
+        return Ok(());
+    }
     let s = settings(&db).await?;
     let now = crate::ingest::now();
     let mut done = 0;

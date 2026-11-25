@@ -8,6 +8,9 @@ use crate::gemini::{self, Failure};
 const ATTEMPTS: usize = 2;
 
 pub async fn texts(env: &Env, db: &D1Database, input: &[String]) -> Result<std::result::Result<Vec<String>, String>> {
+    if crate::budget::strong_paused(db).await? {
+        return Ok(Err("translation is paused: the monthly model budget is used up".into()));
+    }
     let model: String = db::setting(db, "translate_model").await?;
     let gateway: String = db::setting(db, "gateway_id").await?;
     let user = user_prompt(input);

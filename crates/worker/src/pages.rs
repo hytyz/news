@@ -37,7 +37,8 @@ pub async fn ten(env: &Env) -> Result<Response> {
     let db = db::db(env)?;
     let items = slot_cards(&db, None).await?;
     let urgent = urgent_cards(&db).await?;
-    Response::from_html(ui::ten_page(&items, &urgent, ingest::now()))
+    let warning = crate::budget::report(&db).await?.warning();
+    Response::from_html(ui::ten_page(&items, &urgent, warning.as_deref(), ingest::now()))
 }
 
 pub async fn replacements(db: &D1Database, before: &[i64]) -> Result<String> {
