@@ -27,26 +27,36 @@ pub fn cost_of(u: &Usage, prices: &Prices) -> Option<f64> {
         .map(|p| (u.input_tokens as f64 * p.input + u.output_tokens as f64 * p.output) / 1_000_000.0)
 }
 
+pub fn is_workers_ai(model: &str) -> bool {
+    model.starts_with("@cf/")
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct DayCost {
     pub day: String,
+    pub gross: f64,
+    pub free: f64,
     pub total: f64,
     pub unpriced: Vec<String>,
 }
 
-pub fn by_day(usage: &[Usage], prices: &Prices) -> Vec<DayCost> {
-    let mut days: BTreeMap<&str, (f64, Vec<String>)> = BTreeMap::new();
+pub fn by_day(usage: &[Usage], prices: &Prices, free_daily: f64) -> Vec<DayCost> {
+    let mut days: BTreeMap<&str, (f64, f64, Vec<String>)> = BTreeMap::new();
     for u in usage {
-        let (total, unpriced) = days.entry(u.day.as_str()).or_default();
+        let (workers, other, unpriced) = days.entry(u.day.as_str()).or_default();
         match cost_of(u, prices) {
-            Some(c) => *total += c,
+            Some(c) if is_workers_ai(&u.model) => *workers += c,
+            Some(c) => *other += c,
             None if !unpriced.contains(&u.model) => unpriced.push(u.model.clone()),
             None => {}
         }
     }
     days.into_iter()
         .rev()
-        .map(|(day, (total, unpriced))| DayCost { day: day.to_string(), total, unpriced })
+        .map(|(day, (workers, other, unpriced))| {
+            let free = workers.min(free_daily.max(0.0));
+            DayCost { day: day.to_string(), gross: workers + other, free, total: workers + other - free, unpriced }
+        })
         .collect()
 }
 
@@ -54,9 +64,9 @@ pub fn month_total(days: &[DayCost], month: &str) -> f64 {
     days.iter().filter(|d| d.day.starts_with(month)).map(|d| d.total).sum()
 }
 
-pub fn projection(days: &[DayCost], today: &str, plan: f64) -> Option<f64> {
+pub fn projection(days: &[DayCost], today: &str, plan: f64, min_days: usize) -> Option<f64> {
     let complete: Vec<f64> = days.iter().filter(|d| d.day.as_str() < today).take(7).map(|d| d.total).collect();
-    if complete.is_empty() {
+    if complete.is_empty() || complete.len() < min_days {
         return None;
     }
     Some(complete.iter().sum::<f64>() / complete.len() as f64 * 30.0 + plan)
@@ -106,20 +116,50 @@ mod tests {
         ];
         assert!(close(cost_of(&usage[0], &prices()).unwrap_or(0.0), 2.0));
         assert_eq!(cost_of(&usage[2], &prices()), None);
-        let days = by_day(&usage, &prices());
+        let days = by_day(&usage, &prices(), 0.0);
         assert_eq!(days.iter().map(|d| d.day.as_str()).collect::<Vec<_>>(), vec!["2026-11-26", "2026-11-25"]);
         assert!(close(days[1].total, 2.02));
         assert!(close(days[0].total, 0.5));
         assert_eq!(days[0].unpriced, vec!["mystery"]);
-        assert!(by_day(&[], &prices()).is_empty());
+        assert!(by_day(&[], &prices(), 0.11).is_empty());
+    }
+
+    #[test]
+    fn free_allowance_covers_workers_ai_only() {
+        let cases = [
+            (vec![u("d", "classify", "@cf/classify", 500_000, 0)], 0.11, 0.1, 0.1, 0.0),
+            (vec![u("d", "classify", "@cf/classify", 1_000_000, 0)], 0.11, 0.2, 0.11, 0.09),
+            (vec![u("d", "classify", "@cf/classify", 1_000_000, 0), u("d", "synthesis", "flash", 100_000, 0)], 0.11, 0.3, 0.11, 0.19),
+            (vec![u("d", "synthesis", "flash", 100_000, 0)], 0.11, 0.1, 0.0, 0.1),
+            (vec![u("d", "classify", "@cf/classify", 1_000_000, 0)], -1.0, 0.2, 0.0, 0.2),
+        ];
+        for (usage, free_daily, gross, free, total) in cases {
+            let day = &by_day(&usage, &prices(), free_daily)[0];
+            assert!(close(day.gross, gross) && close(day.free, free) && close(day.total, total), "{day:?}");
+        }
+        assert!(is_workers_ai("@cf/baai/bge-m3"));
+        assert!(!is_workers_ai("gemini-3.6-flash"));
     }
 
     #[test]
     fn month_total_sums_billed_days() {
-        let d = |day: &str, total| DayCost { day: day.into(), total, unpriced: vec![] };
+        let d = |day: &str, total| DayCost { day: day.into(), gross: total, free: 0.0, total, unpriced: vec![] };
         let days = vec![d("2026-11-02", 1.0), d("2026-11-01", 0.5), d("2026-10-31", 9.0)];
         assert!(close(month_total(&days, "2026-11"), 1.5));
         assert!(close(month_total(&[], "2026-11"), 0.0));
+    }
+
+    #[test]
+    fn projection_needs_enough_complete_days() {
+        let d = |day: &str, total| DayCost { day: day.into(), gross: total, free: 0.0, total, unpriced: vec![] };
+        let days = vec![d("2026-11-26", 9.0), d("2026-11-25", 0.2), d("2026-11-24", 0.4)];
+        let p = |days: &[DayCost], today, plan, min| projection(days, today, plan, min);
+        assert!(p(&days, "2026-11-26", 5.0, 2).is_some_and(|v| close(v, 0.3 * 30.0 + 5.0)));
+        assert_eq!(p(&days, "2026-11-26", 5.0, 3), None);
+        assert_eq!(p(&days[..1], "2026-11-26", 5.0, 0), None);
+        assert_eq!(p(&[], "2026-11-26", 5.0, 0), None);
+        let many: Vec<DayCost> = (1..=10).rev().map(|i| d(&format!("2026-11-{i:02}"), f64::from(i))).collect();
+        assert!(p(&many, "2026-11-11", 0.0, 3).is_some_and(|v| close(v, (10.0 + 9.0 + 8.0 + 7.0 + 6.0 + 5.0 + 4.0) / 7.0 * 30.0)));
     }
 
     #[test]

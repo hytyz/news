@@ -1375,7 +1375,7 @@ pub fn cost_section(r: &crate::budget::Report) -> String {
             } else {
                 format!(r#" <span class="empty">(no price for {})</span>"#, escape(&d.unpriced.join(", ")))
             };
-            format!("<tr><td>{}</td><td>${:.3}{unpriced}</td></tr>", escape(&d.day), d.total)
+            format!("<tr><td>{}</td><td>${:.3}</td><td>${:.3}</td><td>${:.3}{unpriced}</td></tr>", escape(&d.day), d.gross, d.free, d.total)
         })
         .collect();
     let prices: String = r
@@ -1385,13 +1385,13 @@ pub fn cost_section(r: &crate::budget::Report) -> String {
         .collect();
     let projected = match r.projected {
         Some(p) => format!("projected month ${p:.2} including the plan"),
-        None => "projected month: not enough data yet".to_string(),
+        None => format!("projected month: not enough data yet, needs {} complete days", r.min_days),
     };
     format!(
         r#"<h2 id="costs">costs</h2>
 {banner}
 <p>model spend this month ${month:.2} · summaries, translations and alert checks ${strong:.2} of ${strong_budget:.2}{paused} · {projected}, budget ${budget:.2}</p>
-<div class="table-wrap"><table class="data-table"><thead><tr><th>day (utc)</th><th>cost</th></tr></thead><tbody>{days}</tbody></table></div>
+<div class="table-wrap"><table class="data-table"><thead><tr><th>day (utc)</th><th>usage</th><th>free allowance</th><th>billed</th></tr></thead><tbody>{days}</tbody></table></div>
 <p class="empty">prices per million tokens, from the model_prices setting; check them against the Cloudflare and Google pricing pages</p>
 <div class="table-wrap"><table class="data-table"><thead><tr><th>model</th><th>input</th><th>output</th></tr></thead><tbody>{prices}</tbody></table></div>"#,
         banner = budget_banner(r.warning().as_deref()),
