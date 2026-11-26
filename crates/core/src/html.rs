@@ -20,6 +20,14 @@ pub fn query_string(params: &[(&str, &str)]) -> String {
         .finish()
 }
 
+pub fn same_site_post(origin: Option<&str>, fetch_site: Option<&str>, own_origin: &str) -> bool {
+    match (origin, fetch_site) {
+        (Some(o), _) => o.eq_ignore_ascii_case(own_origin),
+        (None, Some(site)) => matches!(site, "same-origin" | "none"),
+        (None, None) => true,
+    }
+}
+
 pub fn local_path(next: &str) -> &str {
     let ok = next.starts_with('/')
         && !next.starts_with("//")
@@ -47,6 +55,28 @@ mod tests {
         ];
         for (params, expected) in cases {
             assert_eq!(query_string(params), expected, "params: {params:?}");
+        }
+    }
+
+    #[test]
+    fn same_site_post_table() {
+        let own = "https://news.ytyz.ca";
+        let cases = [
+            (Some("https://news.ytyz.ca"), Some("same-origin"), true),
+            (Some("https://news.ytyz.ca"), None, true),
+            (Some("https://NEWS.ytyz.ca"), None, true),
+            (Some("https://evil.example"), Some("cross-site"), false),
+            (Some("https://evil.example"), Some("same-origin"), false),
+            (Some("null"), None, false),
+            (Some("http://news.ytyz.ca"), None, false),
+            (None, Some("same-origin"), true),
+            (None, Some("none"), true),
+            (None, Some("same-site"), false),
+            (None, Some("cross-site"), false),
+            (None, None, true),
+        ];
+        for (origin, site, expected) in cases {
+            assert_eq!(same_site_post(origin, site, own), expected, "{origin:?} {site:?}");
         }
     }
 

@@ -19,7 +19,7 @@ mod views;
 
 use enrich::{EnrichJob, Outcome, RecheckJob};
 use ingest::IngestJob;
-use news_core::html::local_path;
+use news_core::html::{local_path, same_site_post};
 use news_core::removed::recheck_on_open;
 use news_core::retention::cutoffs;
 use news_core::search::{day_end, day_start, fts_query};
@@ -354,8 +354,22 @@ fn or_500(r: Result<Response>, title: &str, context: &str) -> Result<Response> {
     r.or_else(|e| server_error(title, context, &e))
 }
 
+fn cross_site(req: &Request) -> Result<bool> {
+    if matches!(req.method(), Method::Get | Method::Head) {
+        return Ok(false);
+    }
+    let origin = req.headers().get("Origin")?;
+    let site = req.headers().get("Sec-Fetch-Site")?;
+    let own = req.url()?.origin().ascii_serialization();
+    Ok(!same_site_post(origin.as_deref(), site.as_deref(), &own))
+}
+
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
+    if cross_site(&req)? {
+        console_error!("refused cross-site {} {}", req.method(), req.path());
+        return Response::error("cross-site request refused", 403);
+    }
     Router::new()
         .get_async("/", |_, ctx| async move { or_500(pages::ten(&ctx.env).await, "the ten", "loading the ten") })
         .get_async("/latest", |req, ctx| async move {
