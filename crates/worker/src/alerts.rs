@@ -72,6 +72,10 @@ pub async fn check(env: &Env, db: &D1Database, now: i64) -> Result<Option<i64>> 
         if !alert_due(&c, checked, last, now, &p) {
             continue;
         }
+        if crate::budget::strong_paused(db).await? {
+            console_log!("alerts: cluster_id={} due but the strong-model budget is used up", c.cluster_id);
+            return Ok(None);
+        }
         let headline = db::cluster_headline(db, c.cluster_id).await?.unwrap_or_default();
         let Some((yes, reply)) = second_opinion(env, db, c.cluster_id, &headline).await? else {
             continue;

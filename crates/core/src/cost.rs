@@ -19,7 +19,7 @@ pub struct Usage {
     pub output_tokens: u64,
 }
 
-pub const STRONG_STAGES: [&str; 2] = ["synthesis", "translate"];
+pub const STRONG_STAGES: [&str; 3] = ["synthesis", "translate", "alert"];
 
 pub fn cost_of(u: &Usage, prices: &Prices) -> Option<f64> {
     prices
@@ -129,9 +129,10 @@ mod tests {
             u("2026-11-01", "synthesis", "flash", 1_000_000, 0),
             u("2026-11-02", "translate", "flash", 0, 1_000_000),
             u("2026-11-02", "embed", "@cf/embed", 1_000_000, 0),
+            u("2026-11-03", "alert", "flash", 1_000_000, 0),
         ];
-        assert!(close(month_spent(&usage, &prices(), "2026-11", Some(&STRONG_STAGES)), 5.0));
-        assert!(close(month_spent(&usage, &prices(), "2026-11", None), 5.01));
+        assert!(close(month_spent(&usage, &prices(), "2026-11", Some(&STRONG_STAGES)), 6.0));
+        assert!(close(month_spent(&usage, &prices(), "2026-11", None), 6.01));
         let cases = [(4.99, 5.0, false), (5.0, 5.0, true), (9.0, 5.0, true), (100.0, 0.0, false)];
         for (spent, budget, expected) in cases {
             assert_eq!(paused(spent, budget), expected, "{spent} {budget}");

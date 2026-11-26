@@ -82,6 +82,11 @@ pub async fn generate(env: &Env, db: &D1Database, call: &Call<'_>) -> Result<std
         return Ok(Err(Failure::Other(format!("http {status}: {}", text.chars().take(300).collect::<String>()))));
     }
     let v: Value = serde_json::from_str(&text).map_err(|e| Error::RustError(format!("gemini reply: {e}")))?;
+    let count = |k: &str| v.pointer(&format!("/usageMetadata/{k}")).and_then(Value::as_u64).unwrap_or(0);
+    let (input_tokens, output_tokens) = (count("promptTokenCount"), count("candidatesTokenCount") + count("thoughtsTokenCount"));
+    if let Err(e) = db::add_usage(db, stage, model, input_tokens, output_tokens, crate::ingest::now()).await {
+        console_error!("usage: {stage} record failed: {e}");
+    }
     let reply: String = v
         .pointer("/candidates/0/content/parts")
         .and_then(Value::as_array)
@@ -93,11 +98,6 @@ pub async fn generate(env: &Env, db: &D1Database, call: &Call<'_>) -> Result<std
     }
     if finish == "MAX_TOKENS" {
         return Ok(Err(Failure::Unusable("reply truncated at the output token limit".into())));
-    }
-    let count = |k: &str| v.pointer(&format!("/usageMetadata/{k}")).and_then(Value::as_u64).unwrap_or(0);
-    let (input_tokens, output_tokens) = (count("promptTokenCount"), count("candidatesTokenCount") + count("thoughtsTokenCount"));
-    if let Err(e) = db::add_usage(db, stage, model, input_tokens, output_tokens, crate::ingest::now()).await {
-        console_error!("usage: {stage} record failed: {e}");
     }
     Ok(Ok(Reply { text: reply }))
 }
