@@ -524,6 +524,9 @@ pub async fn apply_retention(db: &D1Database, stories_before: i64, fetch_log_bef
             ") OR (cluster_id IS NULL AND published_at < ?1)"
         ))
         .bind(&[int(stories_before)])?,
+        db.prepare("DELETE FROM translations WHERE article_id NOT IN (SELECT id FROM articles)"),
+        db.prepare(concat!("DELETE FROM syntheses WHERE cluster_id IN (", expired_clusters!(), ")"))
+            .bind(&[int(stories_before)])?,
         db.prepare(concat!("DELETE FROM slots WHERE cluster_id IN (", expired_clusters!(), ")"))
             .bind(&[int(stories_before)])?,
         db.prepare(concat!("DELETE FROM reading WHERE cluster_id IN (", expired_clusters!(), ")"))
@@ -680,7 +683,11 @@ pub async fn save_extracted(db: &D1Database, e: &Extracted<'_>) -> Result<()> {
         int(e.published_at),
         int(e.now),
     ])?;
-    update.run().await.map(|_| ())
+    db.batch(vec![update, forget_translations(db, e.id)?]).await.map(|_| ())
+}
+
+fn forget_translations(db: &D1Database, article_id: i64) -> Result<worker::D1PreparedStatement> {
+    db.prepare("DELETE FROM translations WHERE article_id = ?1").bind(&[int(article_id)])
 }
 
 pub async fn save_fetch_status(db: &D1Database, id: i64, status: &str, note: Option<&str>) -> Result<()> {
@@ -724,7 +731,7 @@ pub async fn save_wayback(db: &D1Database, w: &FromWayback<'_>) -> Result<()> {
         opt_text(w.language),
         text(w.wayback_url),
     ])?;
-    update.run().await.map(|_| ())
+    db.batch(vec![update, forget_translations(db, w.id)?]).await.map(|_| ())
 }
 
 pub async fn recheck_candidates(db: &D1Database, now: i64, recheck_days: i64, limit: i64) -> Result<Vec<i64>> {
