@@ -337,7 +337,9 @@ pub async fn push_unsubscribe(mut req: Request, env: &Env) -> Result<Response> {
 
 pub async fn latest_alert(env: &Env) -> Result<Response> {
     let db = db::db(env)?;
-    let body = match db::latest_alert(&db).await? {
+    let now = ingest::now();
+    let fresh = db::latest_alert(&db).await?.filter(|a| news_core::vapid::alert_still_deliverable(a.sent_at, now));
+    let body = match fresh {
         Some(a) => serde_json::json!({
             "title": "news alert",
             "body": db::cluster_headline(&db, a.cluster_id).await?.unwrap_or_default(),

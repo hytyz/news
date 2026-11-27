@@ -111,7 +111,7 @@ pub async fn send_all(env: &Env, db: &D1Database, now: i64) -> Result<usize> {
         };
         let headers = Headers::new();
         headers.set("Authorization", &vapid::authorization(&token, &public))?;
-        headers.set("TTL", "2419200")?;
+        headers.set("TTL", &vapid::PUSH_TTL_SECS.to_string())?;
         headers.set("Urgency", "high")?;
         headers.set("Content-Length", "0")?;
         let mut init = RequestInit::new();

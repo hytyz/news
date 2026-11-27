@@ -12,6 +12,12 @@ pub enum VapidError {
 
 pub const TTL_SECS: i64 = 12 * 3600;
 
+pub const PUSH_TTL_SECS: i64 = 86_400;
+
+pub fn alert_still_deliverable(sent_at: i64, now: i64) -> bool {
+    now - sent_at <= PUSH_TTL_SECS
+}
+
 pub fn audience(endpoint: &str) -> Result<String, VapidError> {
     let url = Url::parse(endpoint).map_err(|_| VapidError::BadEndpoint)?;
     if url.scheme() != "https" {
@@ -67,6 +73,21 @@ mod tests {
         ];
         for (endpoint, expected) in cases {
             assert_eq!(audience(endpoint), expected, "{endpoint}");
+        }
+    }
+
+    #[test]
+    fn deliverable_alert_table() {
+        let now = 1_800_000_000;
+        let cases = [
+            (now, true),
+            (now - 3_601, true),
+            (now - PUSH_TTL_SECS, true),
+            (now - PUSH_TTL_SECS - 1, false),
+            (now + 10, true),
+        ];
+        for (sent_at, expected) in cases {
+            assert_eq!(alert_still_deliverable(sent_at, now), expected, "{sent_at}");
         }
     }
 
