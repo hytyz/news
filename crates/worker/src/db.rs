@@ -525,8 +525,15 @@ pub async fn apply_retention(db: &D1Database, stories_before: i64, fetch_log_bef
         ))
         .bind(&[int(stories_before)])?,
         db.prepare("DELETE FROM translations WHERE article_id NOT IN (SELECT id FROM articles)"),
+        db.prepare("DELETE FROM labels WHERE article_id NOT IN (SELECT id FROM articles)"),
         db.prepare(concat!("DELETE FROM syntheses WHERE cluster_id IN (", expired_clusters!(), ")"))
             .bind(&[int(stories_before)])?,
+        db.prepare(concat!(
+            "DELETE FROM alerts WHERE cluster_id IN (",
+            expired_clusters!(),
+            ") OR (cluster_id NOT IN (SELECT id FROM clusters) AND checked_at < ?1)"
+        ))
+        .bind(&[int(stories_before)])?,
         db.prepare(concat!("DELETE FROM slots WHERE cluster_id IN (", expired_clusters!(), ")"))
             .bind(&[int(stories_before)])?,
         db.prepare(concat!("DELETE FROM reading WHERE cluster_id IN (", expired_clusters!(), ")"))
